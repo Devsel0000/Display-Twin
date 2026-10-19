@@ -10,7 +10,6 @@
 
 #include <atomic>
 #include <cstdint>
-#include <mutex>
 #include <vector>
 
 #include "VideoEncoder.h"
@@ -45,6 +44,7 @@ public:
     double LastReadbackMs() const override { return lastReadbackMs_; }
     size_t LastBitstreamBytes() const override { return lastBitstreamBytes_; }
 
+    // Used by the protocol tests to check the 720p cap.
     int OutputWidth() const { return width_; }
     int OutputHeight() const { return height_; }
 
@@ -71,8 +71,6 @@ private:
     int64_t frameIndex_ = 0;
     bool mfStarted_ = false;
     bool haveFrame_ = false;
-
-    std::mutex reconfigureMutex_;
 
     Microsoft::WRL::ComPtr<ID3D11Device> d3dDevice_;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> d3dContext_;

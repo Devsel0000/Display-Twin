@@ -24,7 +24,8 @@ public:
     virtual void RequestKeyframe() = 0;
 
     // QoS: change target bitrate and/or framerate live; 0 leaves a value
-    // alone. Must not reset the encoder (that would cost an IDR).
+    // alone. Must not reset the encoder (that would cost an IDR). Called on
+    // the same thread as Encode(), so implementations need no locking.
     virtual bool Reconfigure(int bitrateKbps, int framerate) = 0;
 
     virtual bool LastWasIdr() const = 0;

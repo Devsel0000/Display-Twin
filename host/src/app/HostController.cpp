@@ -186,6 +186,9 @@ HostController::~HostController() { Stop(); }
 
 bool HostController::Start(const HostSettings& settings, LogCallback log) {
     if (running_.exchange(true)) return false;
+    // A previous run that failed during setup exits on its own but leaves the
+    // thread joinable; assigning over it would std::terminate.
+    if (worker_.joinable()) worker_.join();
     worker_ = std::thread(&HostController::Run, this, settings, std::move(log));
     return true;
 }
@@ -214,7 +217,10 @@ void HostController::Run(HostSettings settings, LogCallback rawLog) {
         if (file->is_open()) logFile = file;
     }
     const uint64_t startMs = SteadyMs();
-    LogCallback log = [rawLog, logFile, startMs](const std::string& message) {
+    // Called from the worker, control and discovery threads alike.
+    auto logMutex = std::make_shared<std::mutex>();
+    LogCallback log = [rawLog, logFile, startMs, logMutex](const std::string& message) {
+        std::lock_guard<std::mutex> lock(*logMutex);
         if (logFile) {
             *logFile << "[" << (SteadyMs() - startMs) << "ms] " << message << "\n";
             logFile->flush();
@@ -390,11 +396,6 @@ void HostController::Run(HostSettings settings, LogCallback rawLog) {
     });
     if (!inputReceiver.Start()) Log(log, "[WARN] Input UDP receiver failed to start");
 
-    // Ends the current pen session: unlocks the input source (so a packet
-    // from a new address is accepted instead of dropped forever), lifts a
-    // tip that was mid-drag when the link died, and clears sequence
-    // tracking (so the next session's numbering, which may restart from 0
-    // if the Android app itself relaunched, isn't rejected as "stale").
     // FEC costs ~12.5% extra datagrams and only pays off on a lossy link.
     // Over USB tethering (the tablet is that adapter's gateway) loss is
     // essentially nil, so skip it there and save the airtime/latency.
@@ -410,6 +411,11 @@ void HostController::Run(HostSettings settings, LogCallback rawLog) {
     };
     updateFec(settings.tabletIp);
 
+    // Ends the current pen session: unlocks the input source (so a packet
+    // from a new address is accepted instead of dropped forever), lifts a
+    // tip that was mid-drag when the link died, and clears sequence
+    // tracking (so the next session's numbering, which may restart from 0
+    // if the Android app itself relaunched, isn't rejected as "stale").
     constexpr DWORD kPenSilenceTimeoutMs = 3000;
     auto resetPenSession = [&](const char* reason) {
         inputReceiver.ResetSourceLock();
@@ -420,6 +426,16 @@ void HostController::Run(HostSettings settings, LogCallback rawLog) {
             havePenPacket = false;
         }
         Log(log, std::string("[Pen] Session reset (") + reason + ") - ready for a new connection.");
+    };
+
+    // Any control datagram from the session's tablet keeps it alive and
+    // refreshes the reply port (it changes when the app recreates its socket).
+    auto refreshSession = [&](const sockaddr_in& from, uint64_t now) {
+        std::lock_guard<std::mutex> lock(sessionMutex);
+        if (sessionActive && SameHost(sessionAddress, from)) {
+            sessionLastSeenMs = now;
+            sessionAddress = from;
+        }
     };
 
     // ---- Control channel: handshake, clock sync, PLI, client status ----
@@ -467,22 +483,17 @@ void HostController::Run(HostSettings settings, LogCallback rawLog) {
         case kControlPing: {
             if (view.payloadLength < 8) break;
             const uint64_t t1 = ReadU64BE(view.payload);
-            std::lock_guard<std::mutex> lock(sessionMutex);
-            if (sessionActive && SameHost(sessionAddress, from)) {
-                sessionLastSeenMs = now;
-                sessionAddress = from;  // Track the current source port for replies.
+            refreshSession(from, now);
+            uint32_t id = 0;
+            {
+                std::lock_guard<std::mutex> lock(sessionMutex);
+                id = sessionId;
             }
-            control.SendTo(from, BuildPong(sessionId, t1, now, SteadyMs()));
+            control.SendTo(from, BuildPong(id, t1, now, SteadyMs()));
             break;
         }
         case kControlPli: {
-            {
-                std::lock_guard<std::mutex> lock(sessionMutex);
-                if (sessionActive && SameHost(sessionAddress, from)) {
-                    sessionLastSeenMs = now;
-                    sessionAddress = from;  // Current source port, for replies.
-                }
-            }
+            refreshSession(from, now);
             pliTotal.fetch_add(1);
             // Coalesce: a burst of loss produces a burst of PLIs, and one
             // IDR already repairs all of them. Answering each one would
@@ -498,13 +509,7 @@ void HostController::Run(HostSettings settings, LogCallback rawLog) {
         case kControlStatus: {
             ClientStatus status;
             if (!ParseStatus(view.payload, view.payloadLength, status)) break;
-            {
-                std::lock_guard<std::mutex> lock(sessionMutex);
-                if (sessionActive && SameHost(sessionAddress, from)) {
-                    sessionLastSeenMs = now;
-                    sessionAddress = from;  // Current source port, for replies.
-                }
-            }
+            refreshSession(from, now);
             {
                 std::lock_guard<std::mutex> lock(statusMutex);
                 latestStatus = status;
@@ -641,6 +646,7 @@ void HostController::Run(HostSettings settings, LogCallback rawLog) {
     // display.
     auto skipThreshold = frameInterval * 85 / 100;
     auto lastProcessedTime = std::chrono::steady_clock::now() - frameInterval;
+    auto statsAt = std::chrono::steady_clock::now();
 
     while (running_) {
         // Apply a pending manual retarget (from HostController::UpdateTabletIp,
@@ -789,7 +795,6 @@ void HostController::Run(HostSettings settings, LogCallback rawLog) {
             }
         }
 
-        static auto statsAt = std::chrono::steady_clock::now();
         if (std::chrono::duration_cast<std::chrono::seconds>(
                 std::chrono::steady_clock::now() - statsAt).count() >= 1) {
             std::ostringstream stats;

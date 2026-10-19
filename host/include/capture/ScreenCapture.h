@@ -25,9 +25,6 @@ public:
 	int GetDesktopLeft() const { return desktopLeft_; }
 	int GetDesktopTop() const { return desktopTop_; }
 
-	// True while desktop duplication is unavailable (secure desktop, etc.).
-	bool IsDuplicationLost() const { return duplication_ == nullptr; }
-
 private:
 	// Drops the current duplication object and arms the recovery retry.
 	void MarkDuplicationLost(const char* reason);

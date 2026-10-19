@@ -129,10 +129,6 @@ class MainActivity : AppCompatActivity() {
         openTetheringButton.setOnClickListener { openTetheringSettings() }
         setDetailExpanded(false)
 
-        if (!NetworkUtils.isNetworkAvailable(this)) {
-            Toast.makeText(this, R.string.toast_no_network, Toast.LENGTH_LONG).show()
-        }
-
         localIp = NetworkUtils.getLocalIpAddress()
         pcIp = loadSavedPcIp()
         updateStatus()
@@ -448,7 +444,7 @@ class MainActivity : AppCompatActivity() {
         if (decoder?.init() != true) {
             Log.e(TAG, "Decoder init failed")
             showToast(getString(R.string.toast_decoder_failed))
-            isInitialized.set(false)
+            release()  // Also stops the pen sender, GL thread and locks started above.
             return
         }
 
@@ -491,7 +487,7 @@ class MainActivity : AppCompatActivity() {
         if (udpReceiver?.start() != true) {
             Log.e(TAG, "UDP receiver start failed")
             showToast(getString(R.string.toast_receiver_failed))
-            isInitialized.set(false)
+            release()
             return
         }
 
@@ -514,6 +510,8 @@ class MainActivity : AppCompatActivity() {
         Log.d(TAG, "Releasing components...")
         statsHandler.removeCallbacks(statsRunnable)
         inkOverlayView.onPenCancel()
+        penSurfaceView.setPenSender(null)
+        penSurfaceView.touchSink = null
         // Stop accepting completed frames before releasing MediaCodec.
         videoReassembler = null
         udpReceiver?.stop()

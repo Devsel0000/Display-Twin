@@ -13,6 +13,14 @@ bool StartWinsock() {
 bool SameEndpoint(const sockaddr_in& a, const sockaddr_in& b) {
 	return a.sin_addr.s_addr == b.sin_addr.s_addr && a.sin_port == b.sin_port;
 }
+
+// Windows reports an ICMP "port unreachable" for an earlier sendto() as
+// WSAECONNRESET on the *next* recvfrom(). That happens every time the tablet
+// app closes while the PC is still replying to it, and treating it as fatal
+// used to kill the control-channel thread for the rest of the session.
+bool IsFatalRecvError(int error) {
+	return error != WSAETIMEDOUT && error != WSAEINTR && error != WSAECONNRESET && error != WSAEMSGSIZE;
+}
 }
 
 // ----- UdpSender -----
@@ -20,14 +28,10 @@ UdpSender::UdpSender(const std::string& ip, int port) : port_(port) {
 	winsockStarted_ = StartWinsock();
 	if (!winsockStarted_) return;
 	sock_ = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-	std::memset(&addr_, 0, sizeof(addr_));
-	addr_.sin_family = AF_INET;
-	addr_.sin_port = htons(port);
-	if (sock_ == INVALID_SOCKET || inet_pton(AF_INET, ip.c_str(), &addr_.sin_addr) != 1) {
-		if (sock_ != INVALID_SOCKET) closesocket(sock_);
-		sock_ = INVALID_SOCKET;
-		return;
-	}
+	if (sock_ == INVALID_SOCKET) return;
+	// An empty/invalid initial address is fine: the tablet's HELLO calls
+	// SetDestination() with its real address, and Send() is a no-op until then.
+	SetDestination(ip);
 	// A frame is sent as dozens of back-to-back datagrams. With the default
 	// send buffer that burst can stall inside sendto(), which lands directly
 	// on the end-to-end latency path.
@@ -49,6 +53,7 @@ bool UdpSender::SetDestination(const std::string& ip) {
 	if (inet_pton(AF_INET, ip.c_str(), &newAddr.sin_addr) != 1) return false;
 	std::lock_guard<std::mutex> lock(addrMutex_);
 	addr_ = newAddr;
+	hasDestination_ = true;
 	return true;
 }
 
@@ -61,6 +66,7 @@ bool UdpSender::Send(const uint8_t* data, size_t len) {
 	sockaddr_in addrCopy;
 	{
 		std::lock_guard<std::mutex> lock(addrMutex_);
+		if (!hasDestination_) return false;
 		addrCopy = addr_;
 	}
 	int ret = sendto(sock_, (const char*)data, (int)len, 0, (sockaddr*)&addrCopy, sizeof(addrCopy));
@@ -140,14 +146,6 @@ bool UdpEndpoint::SendTo(const sockaddr_in& destination, const std::vector<uint8
 	return SendTo(destination, data.data(), data.size());
 }
 
-bool UdpEndpoint::SendToIp(const std::string& ip, int port, const std::vector<uint8_t>& data) {
-	sockaddr_in destination{};
-	destination.sin_family = AF_INET;
-	destination.sin_port = htons(static_cast<u_short>(port));
-	if (inet_pton(AF_INET, ip.c_str(), &destination.sin_addr) != 1) return false;
-	return SendTo(destination, data);
-}
-
 DWORD WINAPI UdpEndpoint::ReceiveThread(LPVOID param) {
 	((UdpEndpoint*)param)->RunLoop();
 	return 0;
@@ -162,9 +160,8 @@ void UdpEndpoint::RunLoop() {
 			(sockaddr*)&sender, &senderLen);
 		if (len > 0 && running_ && callback_) {
 			callback_(buffer, static_cast<size_t>(len), sender);
-		} else if (len == SOCKET_ERROR) {
-			const int error = WSAGetLastError();
-			if (error != WSAETIMEDOUT && error != WSAEINTR) running_ = false;
+		} else if (len == SOCKET_ERROR && IsFatalRecvError(WSAGetLastError())) {
+			running_ = false;
 		}
 	}
 }
@@ -201,8 +198,11 @@ void UdpReceiver::EnableSourceLock(bool enable) {
 }
 
 void UdpReceiver::ResetSourceLock() {
-	sourceLocked_ = false;
+	// Clear the address before the flag: the receive thread only writes
+	// lockedSource_ after it sees the flag down, so this order can't wipe a
+	// source it just locked onto.
 	std::memset(&lockedSource_, 0, sizeof(lockedSource_));
+	sourceLocked_ = false;
 }
 
 DWORD UdpReceiver::MillisecondsSinceLastPacket() const {
@@ -261,9 +261,8 @@ void UdpReceiver::RunLoop() {
 			lastPacketTick_.store(GetTickCount64());
 			callback_(buffer, len);
 		}
-		else if (len == SOCKET_ERROR) {
-			const int error = WSAGetLastError();
-			if (error != WSAETIMEDOUT && error != WSAEINTR) running_ = false;
+		else if (len == SOCKET_ERROR && IsFatalRecvError(WSAGetLastError())) {
+			running_ = false;
 		}
 	}
 }

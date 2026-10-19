@@ -287,7 +287,6 @@ std::vector<uint8_t> MediaFoundationEncoder::Encode() {
     std::vector<uint8_t> output;
     if (!transform_ || !haveFrame_) return output;
 
-    std::lock_guard<std::mutex> guard(reconfigureMutex_);
     const auto start = std::chrono::steady_clock::now();
 
     if (forceIdr_.exchange(false)) {
@@ -362,7 +361,6 @@ std::vector<uint8_t> MediaFoundationEncoder::Encode() {
 }
 
 bool MediaFoundationEncoder::Reconfigure(int bitrateKbps, int framerate) {
-    std::lock_guard<std::mutex> guard(reconfigureMutex_);
     const int newBitrate = std::min(bitrateKbps > 0 ? bitrateKbps : bitrateKbps_, kMaxBitrateKbps);
     if (framerate > 0) framerate_ = framerate;  // Only paces the caller; the MFT keeps its rate.
     if (newBitrate == bitrateKbps_) return true;

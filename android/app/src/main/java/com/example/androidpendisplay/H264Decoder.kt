@@ -105,39 +105,13 @@ class H264Decoder(
                     inputBuffer.put(data)
                     codec.queueInputBuffer(inputIndex, 0, data.size, timestampUs, 0)
                     inputCounter++
-                    if (inputCounter == 1L || inputCounter % 30L == 0L || containsIdr(data)) {
-                        Log.d(TAG, "Queued AU #$inputCounter size=${data.size} idr=${containsIdr(data)} bytes=${hexPrefix(data)} ptsUs=$timestampUs")
+                    if (inputCounter == 1L || inputCounter % 300L == 0L) {
+                        Log.d(TAG, "Queued AU #$inputCounter size=${data.size} ptsUs=$timestampUs")
                     }
                 }
             }
 
-            // ✅ 출력 버퍼 처리 (타임아웃 10ms)
-            val bufferInfo = MediaCodec.BufferInfo()
-            var outputIndex = codec.dequeueOutputBuffer(bufferInfo, 10_000)
-            while (true) {
-                when {
-                    outputIndex >= 0 -> {
-                        codec.releaseOutputBuffer(outputIndex, true)
-                        frameCounter++
-                        if (frameCounter == 1L || frameCounter % 30L == 0L) {
-                            Log.d(TAG, "Rendered frame #$frameCounter size=${bufferInfo.size} ptsUs=${bufferInfo.presentationTimeUs}")
-                        }
-                    }
-                    outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                        // The decoder resolves the real stream dimensions from the
-                        // SPS, which may differ from the 1920x1080 hint passed at
-                        // configure() time (e.g. a non-FHD PC monitor). Report it so
-                        // the view can size its letterbox/touch-mapping correctly.
-                        val format = codec.outputFormat
-                        val width = format.getInteger(MediaFormat.KEY_WIDTH)
-                        val height = format.getInteger(MediaFormat.KEY_HEIGHT)
-                        Log.d(TAG, "Output format changed: ${width}x$height")
-                        onVideoSizeChanged?.invoke(width, height)
-                    }
-                    else -> break // INFO_TRY_AGAIN_LATER or INFO_OUTPUT_BUFFERS_CHANGED
-                }
-                outputIndex = codec.dequeueOutputBuffer(bufferInfo, 0)
-            }
+            drain(codec, OUTPUT_WAIT_US)
         } catch (e: Exception) {
             lastError = e.javaClass.simpleName + ": " + (e.message ?: "")
             Log.e(TAG, "Decode error", e)
@@ -146,14 +120,57 @@ class H264Decoder(
         return true
     }
 
+    /**
+     * Renders any frame the codec finished after [decode] stopped waiting.
+     * Without this a frame that took longer than [OUTPUT_WAIT_US] stayed in
+     * the codec until the *next* input arrived - on a static screen that is
+     * the 1fps keepalive, so the last change of a stroke could show up a
+     * second late.
+     */
     @Synchronized
-    fun getFrameCount(): Long = frameCounter
+    fun drainPending() {
+        val codec = mediaCodec ?: return
+        try {
+            drain(codec, 0)
+        } catch (e: Exception) {
+            lastError = e.javaClass.simpleName + ": " + (e.message ?: "")
+        }
+    }
+
+    private fun drain(codec: MediaCodec, firstWaitUs: Long) {
+        val bufferInfo = MediaCodec.BufferInfo()
+        var outputIndex = codec.dequeueOutputBuffer(bufferInfo, firstWaitUs)
+        while (true) {
+            when {
+                outputIndex >= 0 -> {
+                    codec.releaseOutputBuffer(outputIndex, true)
+                    frameCounter++
+                    if (frameCounter == 1L || frameCounter % 300L == 0L) {
+                        Log.d(TAG, "Rendered frame #$frameCounter size=${bufferInfo.size} ptsUs=${bufferInfo.presentationTimeUs}")
+                    }
+                }
+                outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    // The decoder resolves the real stream dimensions from the
+                    // SPS, which may differ from the 1920x1080 hint passed at
+                    // configure() time (e.g. a non-FHD PC monitor). Report it so
+                    // the view can size its letterbox/touch-mapping correctly.
+                    val format = codec.outputFormat
+                    val width = format.getInteger(MediaFormat.KEY_WIDTH)
+                    val height = format.getInteger(MediaFormat.KEY_HEIGHT)
+                    Log.d(TAG, "Output format changed: ${width}x$height")
+                    onVideoSizeChanged?.invoke(width, height)
+                }
+                else -> break // INFO_TRY_AGAIN_LATER or INFO_OUTPUT_BUFFERS_CHANGED
+            }
+            outputIndex = codec.dequeueOutputBuffer(bufferInfo, 0)
+        }
+    }
 
     fun stats(): String = "input=$inputCounter rendered=$frameCounter error=$lastError"
 
-    private fun containsIdr(data: ByteArray): Boolean = isKeyframe(data)
-
     companion object {
+        private const val OUTPUT_WAIT_US = 10_000L
+
         /**
          * True when this access unit contains an IDR slice.
          *
@@ -169,7 +186,13 @@ class H264Decoder(
                                 (data[i + 2].toInt() == 0 && data[i + 3].toInt() == 1)))
                 if (!startCode) continue
                 val headerIndex = if (data[i + 2].toInt() == 1) i + 3 else i + 4
-                if (headerIndex < data.size && (data[headerIndex].toInt() and 0x1f) == 5) return true
+                if (headerIndex >= data.size) continue
+                when (data[headerIndex].toInt() and 0x1f) {
+                    5 -> return true
+                    // First slice is non-IDR, so the whole access unit is:
+                    // stops a P-frame from being scanned end to end.
+                    1 -> return false
+                }
             }
             // Some encoders use 4-byte length-prefixed NAL units instead of
             // Annex-B start codes. Accept both forms.
@@ -186,9 +209,6 @@ class H264Decoder(
             return false
         }
     }
-
-    private fun hexPrefix(data: ByteArray): String = data.take(16)
-        .joinToString(separator = "") { "%02x".format(it.toInt() and 0xff) }
 
     @Synchronized
     fun release() {

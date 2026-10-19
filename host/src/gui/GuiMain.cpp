@@ -982,6 +982,10 @@ void RenderWide(AppState* state, HWND hwnd) {
 }
 
 void RenderUI(AppState* state, HWND hwnd) {
+    // The worker stops itself when setup fails (no capture, no encoder);
+    // join it and show "Waiting" instead of a stream that isn't running.
+    if (state->isRunning && !state->controller.IsRunning()) StopHost(state);
+
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(viewport->WorkPos);
     ImGui::SetNextWindowSize(viewport->WorkSize);

@@ -41,11 +41,10 @@ class VideoReassembler(
     }
 
     private val pending = ConcurrentHashMap<Int, Pending>()
-    private var lastFrameId = -1
+    @Volatile private var lastFrameId = -1
     private var datagramCount = 0L
     @Volatile private var completedFrameCount = 0L
     private var discardedFrameCount = 0L
-    @Volatile private var lastFrame = -1
 
     // Per-window counters, drained by consumeStats() once a second. Written
     // on the receive thread, drained from the control channel thread, so
@@ -53,7 +52,6 @@ class VideoReassembler(
     // QoS acts on that figure.
     @Volatile private var windowExpectedFragments = 0L
     @Volatile private var windowReceivedFragments = 0L
-    @Volatile private var windowRecoveredFragments = 0L
     @Volatile private var windowCompletedFrames = 0
     @Volatile private var windowDroppedFrames = 0
     @Volatile private var totalRecovered = 0L
@@ -173,7 +171,6 @@ class VideoReassembler(
         frame.fragments[missingIndex] = recovered
         frame.received++
         windowReceivedFragments++
-        windowRecoveredFragments++
         totalRecovered++
     }
 
@@ -191,7 +188,6 @@ class VideoReassembler(
 
     private fun complete(frameId: Int, data: ByteArray, timestampMs: Long) {
         lastFrameId = frameId
-        lastFrame = frameId
         completedFrameCount++
         windowCompletedFrames++
         onFrame(data, timestampMs, frameId)
@@ -232,7 +228,6 @@ class VideoReassembler(
         )
         windowExpectedFragments = 0
         windowReceivedFragments = 0
-        windowRecoveredFragments = 0
         windowCompletedFrames = 0
         windowDroppedFrames = 0
         return stats
@@ -240,7 +235,7 @@ class VideoReassembler(
 
     fun stats(): String =
         "UDP=$datagramCount complete=$completedFrameCount dropped=$discardedFrameCount " +
-            "fec=$totalRecovered last=$lastFrame pending=${pending.size}"
+            "fec=$totalRecovered last=$lastFrameId pending=${pending.size}"
 
     /** Completed frames so far; the UI diffs this to show a live frame rate. */
     fun completedFrames(): Long = completedFrameCount

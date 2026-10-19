@@ -117,12 +117,8 @@ bool ScreenCapture::Initialize() {
         std::cerr << "[ERROR] DuplicateOutput failed: 0x" << std::hex << hr << std::endl;
         if (hr == E_ACCESSDENIED) {
             std::cerr << "[INFO] Desktop capture access was denied. Run the host elevated and make sure Windows is not on the secure desktop." << std::endl;
-        }
-        if (hr == DXGI_ERROR_UNSUPPORTED) {
+        } else if (hr == DXGI_ERROR_UNSUPPORTED) {
             std::cerr << "[INFO] Desktop Duplication not supported on this system." << std::endl;
-        }
-        else if (hr == E_ACCESSDENIED) {
-            std::cerr << "[INFO] Access denied while creating desktop duplication." << std::endl;
         }
         return false;
     }
