@@ -12,6 +12,7 @@
 #include <dwmapi.h>
 #include <windows.h>
 
+#include <cctype>
 #include <cfloat>
 #include <cstdio>
 #include <cstring>
@@ -218,6 +219,9 @@ struct AppState {
     HostController controller;
     bool isRunning = false;
     bool darkMode = false;
+    // Off by default so the host window can sit in a stream or recording
+    // without showing anyone's addresses; the "Show IP" button flips it.
+    bool showIps = false;
     Theme theme = MakeTheme(false);
     // Narrow window: the step-by-step layout. Once the user drags the
     // window wide enough, the two-pane layout (settings left, diagnostics and
@@ -250,6 +254,35 @@ struct AppState {
     ImFont* monoFont = nullptr;      // JetBrains Mono Regular - IP/port/target field values, log text.
     ImFont* monoBoldFont = nullptr;  // JetBrains Mono Bold - banner value, stat tile numbers.
 };
+
+// Replaces every dotted IPv4 address in `text` with a fixed placeholder.
+// Display-only: the session log file on disk keeps the real addresses.
+std::string MaskIps(const std::string& text) {
+    std::string out;
+    size_t i = 0;
+    while (i < text.size()) {
+        size_t j = i;
+        int parts = 0, digits = 0;
+        bool ok = true;
+        while (j < text.size() && (std::isdigit(static_cast<unsigned char>(text[j])) || text[j] == '.')) {
+            if (text[j] == '.') { ok = ok && digits > 0; digits = 0; ++parts; }
+            else if (++digits > 3) ok = false;
+            ++j;
+        }
+        if (j > i && ok && parts == 3 && digits > 0 &&
+            (i == 0 || !std::isalnum(static_cast<unsigned char>(text[i - 1])))) {
+            out += "***.***.***.***";
+            i = j;
+        } else {
+            out += text[i++];
+        }
+    }
+    return out;
+}
+
+std::string ShownIp(const AppState* state, const std::string& text) {
+    return state->showIps ? text : MaskIps(text);
+}
 
 void CopyToBuffer(char* dst, size_t dstSize, const std::string& src) {
     const size_t n = (src.size() < dstSize - 1) ? src.size() : dstSize - 1;
@@ -490,9 +523,14 @@ void ToggleTheme(AppState* state, HWND hwnd) {
 // Right-aligned theme toggle on the current line. rowStartX/rowWidth are the
 // line's start and usable width, captured before anything was drawn on it.
 void ThemeToggleAtRight(AppState* state, HWND hwnd, float rowStartX, float rowWidth) {
+    const char* ipLabel = state->showIps ? "Hide IP" : "Show IP";
     const char* label = state->darkMode ? "Light" : "Dark";
-    const float w = ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2.0f;
-    ImGui::SameLine(rowStartX + rowWidth - w);
+    const float pad = ImGui::GetStyle().FramePadding.x * 2.0f;
+    const float ipW = ImGui::CalcTextSize(ipLabel).x + pad;
+    const float w = ImGui::CalcTextSize(label).x + pad;
+    ImGui::SameLine(rowStartX + rowWidth - w - ImGui::GetStyle().ItemSpacing.x - ipW);
+    if (AccentButton(state, ipLabel)) state->showIps = !state->showIps;
+    ImGui::SameLine();
     if (AccentButton(state, label)) ToggleTheme(state, hwnd);
 }
 
@@ -540,7 +578,9 @@ void DrawConnectionRows(AppState* state, bool separators) {
         ImGui::SetCursorPosX(rowRight - w);
         ImGui::PushFont(state->monoFont, kValueFontSize);
         ImGui::SetNextItemWidth(w);
-        ImGui::InputText("##ip", state->androidIp, sizeof(state->androidIp));
+        // Password mode masks the address but keeps the field editable.
+        ImGui::InputText("##ip", state->androidIp, sizeof(state->androidIp),
+                         state->showIps ? 0 : ImGuiInputTextFlags_Password);
         ImGui::PopFont();
     }
     if (separators) ImGui::Separator();
@@ -638,11 +678,14 @@ void DrawQrModal(AppState* state) {
         if (i) ImGui::SameLine(0, 16.0f);
         ImGui::BeginGroup();
         ImGui::TextUnformatted(cols[i].title);
-        DrawQr(*cols[i].ip, cols[i].mode, size);
+        // A QR is as readable as the address it encodes, so it stays blank
+        // until IPs are shown - one click on "Show QR" below.
+        DrawQr(state->showIps ? *cols[i].ip : std::string(), cols[i].mode, size);
         ImGui::TextColored(state->theme.textMuted, "%s",
-            cols[i].ip->empty() ? "not connected" : cols[i].ip->c_str());
+            cols[i].ip->empty() ? "not connected" : ShownIp(state, *cols[i].ip).c_str());
         ImGui::EndGroup();
     }
+    if (!state->showIps && AccentButton(state, "Show QR", ImVec2(-1, 0))) state->showIps = true;
     ImGui::TextColored(state->theme.textMuted, "Scan from the tablet app: Change IP > Scan QR");
     if (ImGui::Button("Close", ImVec2(-1, 0))) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
@@ -679,7 +722,7 @@ void DrawBanner(AppState* state, bool withCaption) {
         if (state->bannerValue.empty()) return;
         ImGui::PushFont(state->sansFont, kCaptionFontSize);
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextColored(t.textMuted, "%s", state->bannerValue.c_str());
+        ImGui::TextColored(t.textMuted, "%s", ShownIp(state, state->bannerValue).c_str());
         ImGui::PopTextWrapPos();
         ImGui::PopFont();
         return;
@@ -697,7 +740,7 @@ void DrawBanner(AppState* state, bool withCaption) {
         ImGui::PopFont();
     }
     ImGui::PushFont(state->monoBoldFont, kBannerValueFontSize);
-    ImGui::TextColored(t.bannerValue, "%s", state->bannerValue.c_str());
+    ImGui::TextColored(t.bannerValue, "%s", ShownIp(state, state->bannerValue).c_str());
     ImGui::PopFont();
     ImGui::PopStyleVar();
     ImGui::EndChild();
@@ -810,7 +853,7 @@ void DrawLog(AppState* state) {
             for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
                 ImGui::PushStyleColor(ImGuiCol_Text, LogLineColor(state, state->logLines[i]));
                 ImGui::PushFont(state->monoFont, kLogFontSize);
-                ImGui::TextUnformatted(state->logLines[i].c_str());
+                ImGui::TextUnformatted(ShownIp(state, state->logLines[i]).c_str());
                 ImGui::PopFont();
                 ImGui::PopStyleColor();
             }

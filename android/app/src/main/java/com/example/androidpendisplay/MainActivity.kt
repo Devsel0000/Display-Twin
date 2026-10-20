@@ -47,6 +47,9 @@ class MainActivity : AppCompatActivity() {
     private var localIp = "Unavailable"
     private var peakRefreshRate = 0f
     private var detailExpanded = false
+    // Hidden unless asked for (long-press the status pill), so the tablet
+    // can be on camera or in a screen capture without showing addresses.
+    private var showIps = false
     private var lastCompletedFrames = 0L
 
     private val statsHandler = Handler(Looper.getMainLooper())
@@ -125,6 +128,11 @@ class MainActivity : AppCompatActivity() {
         // Tap the pill to fold the detailed stats in/out, so the overlay stays
         // out of the way while drawing but the numbers are one tap away.
         statusPill.setOnClickListener { setDetailExpanded(!detailExpanded) }
+        statusPill.setOnLongClickListener {
+            showIps = !showIps
+            updateStatus()
+            true
+        }
         changeIpButton.setOnClickListener { showEditPcIpDialog() }
         openTetheringButton.setOnClickListener { openTetheringSettings() }
         setDetailExpanded(false)
@@ -255,9 +263,9 @@ class MainActivity : AppCompatActivity() {
         val connected = isInitialized.get() && fps > 0
 
         statusPill.text = if (connected) {
-            "●  PC $pcIp   ${fps}fps"
+            "●  PC ${shown(pcIp)}   ${fps}fps"
         } else {
-            "○  PC $pcIp   ${getString(R.string.status_waiting)}"
+            "○  PC ${shown(pcIp)}   ${getString(R.string.status_waiting)}"
         }
         statusPill.setTextColor(if (connected) 0xFF7CE38B.toInt() else 0xFFFFC44D.toInt())
 
@@ -274,8 +282,8 @@ class MainActivity : AppCompatActivity() {
             val channel = controlChannel
             val stats = lastStats
             statusDetail.text = buildString {
-                append("Android IP : $localIp\n")
-                append("PC IP      : $pcIp\n")
+                append("Android IP : ${shown(localIp)}\n")
+                append("PC IP      : ${shown(pcIp)}\n")
                 append("Ports      : video $videoPort / pen $inputPort / control 5002\n")
                 append("Session    : ")
                 append(
@@ -301,6 +309,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+
+    private fun shown(ip: String) = if (showIps) ip else "•••"
 
     private fun loadSavedPcIp(): String {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -359,7 +369,7 @@ class MainActivity : AppCompatActivity() {
         if (ip == pcIp) return
         pcIp = ip
         savePcIp(ip)
-        showToast(getString(R.string.toast_ip_saved, ip))
+        showToast(getString(R.string.toast_ip_saved, shown(ip)))
         // Reconnect with the new address.
         release()
         initialize()
