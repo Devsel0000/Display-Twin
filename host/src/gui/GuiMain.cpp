@@ -127,6 +127,10 @@ struct Theme {
     ImVec4 pageBg, cardBg, cardBorder, frameBg, frameBgHover;
     ImVec4 text, textMuted, accent, accentText;
     ImVec4 bannerBg, bannerBorder, bannerLabel, bannerValue;
+    // Status and log colours differ per theme: the bright tones that read
+    // on the dark ground drop to ~2:1 on the light one.
+    ImVec4 statusWait, statusLive;
+    ImVec4 logError, logWarn, logNet, logPen, logSession;
 };
 
 ImVec4 Rgb(int r, int g, int b, float a = 1.0f) {
@@ -149,6 +153,13 @@ Theme MakeTheme(bool dark) {
         t.bannerBorder = Rgb(25, 98, 196);
         t.bannerLabel = Rgb(144, 202, 249);  // #90CAF9
         t.bannerValue = Rgb(227, 242, 253);  // #E3F2FD
+        t.statusWait = Rgb(209, 158, 56);
+        t.statusLive = Rgb(77, 184, 107);
+        t.logError = Rgb(250, 102, 102);
+        t.logWarn = Rgb(250, 191, 64);
+        t.logNet = Rgb(115, 191, 250);
+        t.logPen = Rgb(128, 217, 140);
+        t.logSession = Rgb(102, 217, 230);
         return t;
     }
     Theme t;
@@ -158,14 +169,22 @@ Theme MakeTheme(bool dark) {
     t.frameBg = Rgb(244, 249, 254);
     t.frameBgHover = Rgb(227, 242, 253);     // #E3F2FD
     t.text = Rgb(11, 31, 58);                // #0D47A1 taken toward black
-    t.textMuted = Rgb(91, 120, 152);
-    t.accent = Rgb(33, 150, 243);            // #2196F3
+    // Light values checked against WCAG: every text colour >= 4.5:1 on its ground.
+    t.textMuted = Rgb(70, 96, 126);          // 5.9:1 on the page
+    t.accent = Rgb(21, 101, 192);            // #1565C0 - white labels 5.7:1 (#2196F3 was 3.1:1)
     t.accentText = Rgb(255, 255, 255);
     // The address plate is the same solid #0D47A1 block in both themes.
     t.bannerBg = Rgb(13, 71, 161);           // #0D47A1
     t.bannerBorder = Rgb(13, 71, 161);
     t.bannerLabel = Rgb(144, 202, 249);      // #90CAF9
     t.bannerValue = Rgb(227, 242, 253);      // #E3F2FD
+    t.statusWait = Rgb(154, 103, 0);
+    t.statusLive = Rgb(26, 127, 55);
+    t.logError = Rgb(192, 40, 40);
+    t.logWarn = Rgb(154, 103, 0);
+    t.logNet = Rgb(21, 101, 192);
+    t.logPen = Rgb(26, 127, 55);
+    t.logSession = Rgb(0, 118, 128);
     return t;
 }
 
@@ -199,6 +218,12 @@ void ApplyTheme(const Theme& t, HWND hwnd, bool dark) {
     c[ImGuiCol_Separator] = t.cardBorder;
     c[ImGuiCol_SeparatorHovered] = t.accent;
     c[ImGuiCol_ScrollbarBg] = t.pageBg;
+    // Tooltips and the QR modal: left at ImGui's near-black default, the
+    // light theme drew dark text on it (the Auto tooltip vanished).
+    c[ImGuiCol_PopupBg] = t.cardBg;
+    c[ImGuiCol_TitleBg] = t.frameBgHover;
+    c[ImGuiCol_TitleBgActive] = t.frameBgHover;
+    c[ImGuiCol_TitleBgCollapsed] = t.frameBgHover;
 
     style.WindowPadding = ImVec2(12, 8);
     style.FramePadding = ImVec2(7, 3);
@@ -210,6 +235,8 @@ void ApplyTheme(const Theme& t, HWND hwnd, bool dark) {
     style.ChildBorderSize = 1.0f;
     style.WindowRounding = 0.0f;  // Fills the whole client area - no floating-window corners.
     style.ScrollbarSize = 12.0f;
+    style.PopupBorderSize = 1.0f;
+    style.DisabledAlpha = 0.75f;  // Rows stay readable while streaming locks them (0.6 gave 2.2:1).
 
     BOOL darkAttr = dark ? TRUE : FALSE;
     DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &darkAttr, sizeof(darkAttr));
@@ -267,30 +294,6 @@ struct AppState {
 };
 
 // Replaces every dotted IPv4 address in `text` with a fixed placeholder.
-// Display-only: the session log file on disk keeps the real addresses.
-std::string MaskIps(const std::string& text) {
-    std::string out;
-    size_t i = 0;
-    while (i < text.size()) {
-        size_t j = i;
-        int parts = 0, digits = 0;
-        bool ok = true;
-        while (j < text.size() && (std::isdigit(static_cast<unsigned char>(text[j])) || text[j] == '.')) {
-            if (text[j] == '.') { ok = ok && digits > 0; digits = 0; ++parts; }
-            else if (++digits > 3) ok = false;
-            ++j;
-        }
-        if (j > i && ok && parts == 3 && digits > 0 &&
-            (i == 0 || !std::isalnum(static_cast<unsigned char>(text[i - 1])))) {
-            out += "***.***.***.***";
-            i = j;
-        } else {
-            out += text[i++];
-        }
-    }
-    return out;
-}
-
 std::string ShownIp(const AppState* state, const std::string& text) {
     return state->showIps ? text : MaskIps(text);
 }
@@ -462,15 +465,16 @@ void StopHost(AppState* state) {
 }
 
 ImVec4 LogLineColor(const AppState* state, const std::string& line) {
-    if (line.rfind("[ERROR]", 0) == 0) return ImVec4(0.98f, 0.40f, 0.40f, 1.0f);
-    if (line.rfind("[WARN]", 0) == 0) return ImVec4(0.98f, 0.75f, 0.25f, 1.0f);
-    if (line.rfind("[Stats]", 0) == 0) return state->theme.textMuted;
-    if (line.rfind("[Net]", 0) == 0) return ImVec4(0.45f, 0.75f, 0.98f, 1.0f);
-    if (line.rfind("[Pen]", 0) == 0) return ImVec4(0.50f, 0.85f, 0.55f, 1.0f);
-    if (line.rfind("[Session]", 0) == 0) return ImVec4(0.40f, 0.85f, 0.90f, 1.0f);
-    if (line.rfind("[Discovery]", 0) == 0) return ImVec4(0.45f, 0.75f, 0.98f, 1.0f);
-    if (line.rfind("[QoS]", 0) == 0) return ImVec4(0.98f, 0.75f, 0.25f, 1.0f);
-    return state->theme.text;
+    const Theme& t = state->theme;
+    if (line.rfind("[ERROR]", 0) == 0) return t.logError;
+    if (line.rfind("[WARN]", 0) == 0) return t.logWarn;
+    if (line.rfind("[Stats]", 0) == 0) return t.textMuted;
+    if (line.rfind("[Net]", 0) == 0) return t.logNet;
+    if (line.rfind("[Pen]", 0) == 0) return t.logPen;
+    if (line.rfind("[Session]", 0) == 0) return t.logSession;
+    if (line.rfind("[Discovery]", 0) == 0) return t.logNet;
+    if (line.rfind("[QoS]", 0) == 0) return t.logWarn;
+    return t.text;
 }
 
 // Value font for the Connection card's Android IP / Ports / Target rows -
@@ -523,8 +527,6 @@ float DynTextWidth(const AppState* state, const char* text) {
 constexpr float kWideEnter = 860.0f;
 constexpr float kWideExit = 820.0f;
 
-const ImVec4 kStatusStreaming(0.30f, 0.72f, 0.42f, 1.0f);
-const ImVec4 kStatusWaiting(0.82f, 0.62f, 0.22f, 1.0f);
 
 // Accent-filled button with the theme's on-accent text colour. ImGui draws
 // button labels in ImGuiCol_Text by default, which on the dark theme's light
@@ -581,7 +583,7 @@ void ThemeToggleAtRight(AppState* state, HWND hwnd, float rowStartX, float rowWi
 // The dot is drawn, not typed: Manrope has no U+25CF / U+25CB, and ImGui
 // showed them as '?'.
 void DrawStatus(AppState* state) {
-    const ImVec4 color = state->isRunning ? kStatusStreaming : kStatusWaiting;
+    const ImVec4 color = state->isRunning ? state->theme.statusLive : state->theme.statusWait;
     const float r = 4.5f;
     const ImVec2 p = ImGui::GetCursorScreenPos();
     const ImVec2 c(p.x + r + 1.0f, p.y + ImGui::GetFrameHeight() * 0.5f);
@@ -630,7 +632,7 @@ void DrawConnectionRows(AppState* state, bool separators) {
 
     // Row: Android IP.
     ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(t.textMuted, "Tablet address");
+    ImGui::TextColored(t.textMuted, "Tablet IP");
     ImGui::SameLine();
     if (state->autoAndroidIp) {
         const std::string connectedIp = state->controller.GetConnectedIp();
@@ -967,7 +969,7 @@ void DrawSignalPath(AppState* state) {
     const float r = 7.5f;
     const float cy = p.y + r + 3.0f;
     const ImU32 accent = ImGui::GetColorU32(t.accent);
-    const ImU32 wait = ImGui::GetColorU32(kStatusWaiting);
+    const ImU32 wait = ImGui::GetColorU32(t.statusWait);
     const ImU32 rule = ImGui::GetColorU32(t.cardBorder);
     const ImU32 page = ImGui::GetColorU32(t.pageBg);
     float x[3];
@@ -1000,7 +1002,7 @@ void DrawSignalPath(AppState* state) {
         ImGui::PushFont(state->sansFont, kCaptionFontSize);
         const ImVec2 noteSize = ImGui::CalcTextSize(nodes[i].note);
         dl->AddText(ImGui::GetFont(), kCaptionFontSize, ImVec2(c.x - noteSize.x * 0.5f, ty + lineH + 2.0f),
-                    ImGui::GetColorU32(nodes[i].done ? t.textMuted : kStatusWaiting), nodes[i].note);
+                    ImGui::GetColorU32(nodes[i].done ? t.textMuted : t.statusWait), nodes[i].note);
         ImGui::PopFont();
     }
     ImGui::Dummy(ImVec2(w, (cy - p.y) + r + 8.0f + lineH + 2.0f + kCaptionFontSize * 1.3f + 4.0f));
@@ -1275,8 +1277,10 @@ void RenderWide(AppState* state, HWND hwnd) {
         const float rowStartX = ImGui::GetCursorPosX();
         const float rowWidth = ImGui::GetContentRegionAvail().x;
         DrawTitle(state);
-        ThemeToggleAtRight(state, hwnd, rowStartX, rowWidth);
+        // The title stands alone; the toggles share the status line, where
+        // there is room for both in a 330px column.
         DrawStatus(state);
+        ThemeToggleAtRight(state, hwnd, rowStartX, rowWidth);
 
         DrawBanner(state);
         ImGui::Dummy(ImVec2(0, 4));

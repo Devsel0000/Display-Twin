@@ -1,17 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Outline button: secondary actions. -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_pressed="true">
         <shape android:shape="rectangle">
-            <solid android:color="#354562" />
-            <corners android:radius="12dp" />
-            <stroke android:width="1dp" android:color="#5C759E" />
+            <solid android:color="@color/dt_night_2" />
+            <corners android:radius="10dp" />
+            <stroke android:width="1.5dp" android:color="@color/dt_pencil" />
         </shape>
     </item>
     <item>
         <shape android:shape="rectangle">
-            <solid android:color="#283348" />
-            <corners android:radius="12dp" />
-            <stroke android:width="1dp" android:color="#3E5173" />
+            <solid android:color="@android:color/transparent" />
+            <corners android:radius="10dp" />
+            <stroke android:width="1.5dp" android:color="@color/dt_outline" />
         </shape>
     </item>
 </selector>

@@ -47,7 +47,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="3dp"
                 android:text="-- fps"
-                android:textColor="#FFFFFF"
+                android:textColor="@color/dt_paper"
                 android:textSize="10sp"
                 android:fontFamily="monospace"
                 android:textStyle="bold" />
@@ -57,7 +57,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="-- ms"
-                android:textColor="#94A3B8"
+                android:textColor="@color/dt_muted"
                 android:textSize="9sp"
                 android:fontFamily="monospace" />
         </LinearLayout>
@@ -68,7 +68,7 @@
             android:layout_height="1dp"
             android:layout_marginTop="6dp"
             android:layout_marginBottom="6dp"
-            android:background="#2EFFFFFF" />
+            android:background="@color/dt_rule" />
 
         <!-- Scrollable Button Container for Native + Custom Keys -->
         <ScrollView
@@ -100,14 +100,14 @@
                         android:layout_width="18dp"
                         android:layout_height="18dp"
                         android:src="@drawable/ic_undo"
-                        android:tint="#CBD5E1"
+                        android:tint="@color/dt_paper"
                         android:contentDescription="Undo" />
 
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="Undo"
-                        android:textColor="#CBD5E1"
+                        android:textColor="@color/dt_muted"
                         android:textSize="9sp" />
                 </LinearLayout>
 
@@ -127,14 +127,14 @@
                         android:layout_width="18dp"
                         android:layout_height="18dp"
                         android:src="@drawable/ic_redo"
-                        android:tint="#CBD5E1"
+                        android:tint="@color/dt_paper"
                         android:contentDescription="Redo" />
 
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="Redo"
-                        android:textColor="#CBD5E1"
+                        android:textColor="@color/dt_muted"
                         android:textSize="9sp" />
                 </LinearLayout>
 
@@ -155,7 +155,7 @@
                         android:layout_width="18dp"
                         android:layout_height="18dp"
                         android:src="@drawable/ic_eraser"
-                        android:tint="#CBD5E1"
+                        android:tint="@color/dt_paper"
                         android:contentDescription="Eraser" />
 
                     <TextView
@@ -163,7 +163,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="Eraser"
-                        android:textColor="#CBD5E1"
+                        android:textColor="@color/dt_muted"
                         android:textSize="9sp" />
                 </LinearLayout>
 
@@ -184,7 +184,7 @@
                         android:layout_width="18dp"
                         android:layout_height="18dp"
                         android:src="@drawable/ic_touch_lock"
-                        android:tint="#CBD5E1"
+                        android:tint="@color/dt_paper"
                         android:contentDescription="Touch Lock" />
 
                     <TextView
@@ -192,7 +192,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="Palm"
-                        android:textColor="#CBD5E1"
+                        android:textColor="@color/dt_muted"
                         android:textSize="9sp" />
                 </LinearLayout>
 
@@ -212,7 +212,7 @@
             android:layout_height="1dp"
             android:layout_marginTop="6dp"
             android:layout_marginBottom="6dp"
-            android:background="#2EFFFFFF" />
+            android:background="@color/dt_rule" />
 
         <!-- 5. Settings Button -->
         <LinearLayout
@@ -228,7 +228,7 @@
                 android:layout_width="20dp"
                 android:layout_height="20dp"
                 android:src="@drawable/ic_settings"
-                android:tint="#CBD5E1"
+                android:tint="@color/dt_paper"
                 android:contentDescription="Settings" />
         </LinearLayout>
 
@@ -250,14 +250,14 @@
             android:layout_width="16dp"
             android:layout_height="16dp"
             android:src="@drawable/ic_chevron_left"
-            android:tint="#CBD5E1"
+            android:tint="@color/dt_paper"
             android:contentDescription="Toggle Dock" />
     </LinearLayout>
 
     <!-- Expanded Diagnostic Details Panel -->
     <LinearLayout
         android:id="@+id/statusDetailPanel"
-        android:layout_width="260dp"
+        android:layout_width="300dp"
         android:layout_height="wrap_content"
         android:layout_marginStart="6dp"
         android:background="@drawable/express_edge_bg"
@@ -275,25 +275,24 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="STREAM TELEMETRY"
-                android:textColor="#60A5FA"
-                android:textSize="11sp"
-                android:textStyle="bold"
-                android:fontFamily="monospace" />
+                android:text="연결 상태"
+                android:textColor="@color/dt_paper"
+                android:textSize="15sp"
+                android:textStyle="bold" />
 
             <Button
                 android:id="@+id/btnToggleIp"
                 android:layout_width="wrap_content"
-                android:layout_height="26dp"
+                android:layout_height="30dp"
                 android:minWidth="0dp"
                 android:minHeight="0dp"
                 android:paddingStart="10dp"
                 android:paddingEnd="10dp"
                 android:background="@drawable/btn_secondary"
-                android:text="Show IP"
-                android:textColor="#CBD5E1"
-                android:textSize="10sp"
-                android:fontFamily="monospace" />
+                android:text="IP 보기"
+                android:textColor="@color/dt_paper"
+                android:textSize="12sp"
+                android:stateListAnimator="@null" />
         </LinearLayout>
 
         <TextView
@@ -301,8 +300,8 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:textColor="#E2E8F0"
-            android:textSize="11sp"
+            android:textColor="@color/dt_paper"
+            android:textSize="12sp"
             android:fontFamily="monospace"
             android:lineSpacingExtra="2dp" />
 
@@ -312,10 +311,10 @@
             android:layout_height="36dp"
             android:layout_marginTop="10dp"
             android:background="@drawable/btn_secondary"
-            android:text="Request Fresh Keyframe (PLI)"
-            android:textColor="#38BDF8"
-            android:textSize="11sp"
-            android:fontFamily="monospace" />
+            android:text="화면 새로 받기"
+            android:textColor="@color/dt_paper"
+            android:textSize="13sp"
+            android:stateListAnimator="@null" />
     </LinearLayout>
 
 </LinearLayout>

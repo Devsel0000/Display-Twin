@@ -16,6 +16,7 @@
 #include <netioapi.h>  // GetIpInterfaceEntry / SetIpInterfaceEntry
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 
 #pragma comment(lib, "iphlpapi.lib")
@@ -155,4 +156,27 @@ bool RestoreAdapterAutoMetric(unsigned long ifIndex) {
     if (GetIpInterfaceEntry(&row) != NO_ERROR) return false;
     row.UseAutomaticMetric = TRUE;
     return SetIpInterfaceEntry(&row) == NO_ERROR;
+}
+
+std::string MaskIps(const std::string& text) {
+    std::string out;
+    size_t i = 0;
+    while (i < text.size()) {
+        size_t j = i;
+        int parts = 0, digits = 0;
+        bool ok = true;
+        while (j < text.size() && (std::isdigit(static_cast<unsigned char>(text[j])) || text[j] == '.')) {
+            if (text[j] == '.') { ok = ok && digits > 0; digits = 0; ++parts; }
+            else if (++digits > 3) ok = false;
+            ++j;
+        }
+        if (j > i && ok && parts == 3 && digits > 0 &&
+            (i == 0 || !std::isalnum(static_cast<unsigned char>(text[i - 1])))) {
+            out += "***.***.***.***";
+            i = j;
+        } else {
+            out += text[i++];
+        }
+    }
+    return out;
 }

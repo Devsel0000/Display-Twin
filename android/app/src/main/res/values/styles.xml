@@ -15,5 +15,12 @@
         
         <!-- 화면 꺼짐 방지 -->
         <item name="android:keepScreenOn">true</item>
+        <item name="buttonStyle">@style/DtButton</item>
+        <item name="android:buttonStyle">@style/DtButton</item>
+    </style>
+
+    <style name="DtButton" parent="Widget.AppCompat.Button.Borderless">
+        <item name="android:textAllCaps">false</item>
+        <item name="textAllCaps">false</item>
     </style>
 </resources>

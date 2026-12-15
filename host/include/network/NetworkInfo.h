@@ -42,3 +42,7 @@ bool DeprioritizeAdapterRoute(unsigned long ifIndex);
 
 // Reverts to Windows' automatic metric calculation for this adapter.
 bool RestoreAdapterAutoMetric(unsigned long ifIndex);
+
+// Replaces every dotted IPv4 address in text with ***.***.***.***.
+// Used for the on-screen log (until Show IP) and the session log file.
+std::string MaskIps(const std::string& text);

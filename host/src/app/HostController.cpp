@@ -232,7 +232,8 @@ void HostController::Run(HostSettings settings, LogCallback rawLog) {
     LogCallback log = [rawLog, logFile, startMs, logMutex](const std::string& message) {
         std::lock_guard<std::mutex> lock(*logMutex);
         if (logFile) {
-            *logFile << "[" << (SteadyMs() - startMs) << "ms] " << message << "\n";
+            // The file never holds a real address: logs get shared when reporting problems.
+            *logFile << "[" << (SteadyMs() - startMs) << "ms] " << MaskIps(message) << "\n";
             logFile->flush();
         }
         if (rawLog) rawLog(message);

@@ -31,6 +31,7 @@ import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.widget.doAfterTextChanged
 import androidx.appcompat.app.AppCompatActivity
 import org.json.JSONArray
 import org.json.JSONObject
@@ -367,7 +368,7 @@ class MainActivity : AppCompatActivity() {
         btnToggleIp.setOnClickListener {
             btnToggleIp.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
             showIps = !showIps
-            btnToggleIp.text = if (showIps) "Hide IP" else "Show IP"
+            btnToggleIp.text = if (showIps) "IP 가리기" else "IP 보기"
             renderTelemetry()
         }
 
@@ -375,7 +376,7 @@ class MainActivity : AppCompatActivity() {
         btnRequestKeyframe.setOnClickListener {
             btnRequestKeyframe.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
             controlChannel?.sendPli()
-            showToast("새 키프레임(IDR) 요청 전송")
+            showToast("PC에 새 화면을 요청했습니다")
         }
     }
 
@@ -390,12 +391,7 @@ class MainActivity : AppCompatActivity() {
             val textCombo = keyView.findViewById<TextView>(R.id.textDockCustomCombo)
 
             textLabel.text = item.label
-            val comboStr = buildString {
-                if (item.ctrl) append("^")
-                if (item.shift) append("+")
-                if (item.alt) append("!")
-                append(item.key.uppercase())
-            }
+            val comboStr = comboOf(item.ctrl, item.shift, item.alt, item.key)
             textCombo.text = comboStr
 
             keyView.setOnClickListener {
@@ -436,7 +432,7 @@ class MainActivity : AppCompatActivity() {
 
         val popup = PopupWindow(
             view,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
+            (600 * resources.displayMetrics.density).toInt(),
             ViewGroup.LayoutParams.WRAP_CONTENT,
             true  // Focusable so keyboard works on EditText
         ).apply {
@@ -490,27 +486,34 @@ class MainActivity : AppCompatActivity() {
             .start()
     }
 
+    private fun comboOf(ctrl: Boolean, shift: Boolean, alt: Boolean, key: String) = buildString {
+        if (ctrl) append("^")
+        if (shift) append("+")
+        if (alt) append("!")
+        append(key.uppercase())
+    }
+
     private fun updateEraserButtonUi() {
         if (isEraserActive) {
             btnEraser.setBackgroundResource(R.drawable.express_btn_active_bg)
-            iconEraser.setColorFilter(0xFF60A5FA.toInt())
-            textEraser.setTextColor(0xFF93C5FD.toInt())
+            iconEraser.setColorFilter(PAPER)
+            textEraser.setTextColor(PAPER)
         } else {
             btnEraser.setBackgroundResource(R.drawable.express_btn_bg)
-            iconEraser.setColorFilter(0xFFCBD5E1.toInt())
-            textEraser.setTextColor(0xFFCBD5E1.toInt())
+            iconEraser.setColorFilter(PAPER)
+            textEraser.setTextColor(MUTED)
         }
     }
 
     private fun updateTouchLockUi() {
         if (isTouchLockActive) {
             btnTouchLock.setBackgroundResource(R.drawable.express_btn_active_bg)
-            iconTouchLock.setColorFilter(0xFF34D399.toInt())
-            textTouchLock.setTextColor(0xFF6EE7B7.toInt())
+            iconTouchLock.setColorFilter(PAPER)
+            textTouchLock.setTextColor(PAPER)
         } else {
             btnTouchLock.setBackgroundResource(R.drawable.express_btn_bg)
-            iconTouchLock.setColorFilter(0xFFCBD5E1.toInt())
-            textTouchLock.setTextColor(0xFFCBD5E1.toInt())
+            iconTouchLock.setColorFilter(PAPER)
+            textTouchLock.setTextColor(MUTED)
         }
     }
 
@@ -521,7 +524,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             iconFoldArrow.setImageResource(if (isRight) R.drawable.ic_chevron_right else R.drawable.ic_chevron_left)
         }
-        iconFoldArrow.setColorFilter(0xFFCBD5E1.toInt())
+        iconFoldArrow.setColorFilter(PAPER)
     }
 
     private fun repositionDock() {
@@ -648,12 +651,17 @@ class MainActivity : AppCompatActivity() {
         var workingInk = inkColor
         val inkRow = dialogView.findViewById<LinearLayout>(R.id.inkColorRow)
         val dp = resources.displayMetrics.density
+        val inkStrokes = listOf(R.id.inkStrokeDark, R.id.inkStrokeLight).map { dialogView.findViewById<View>(it) }
         fun paintSwatches() {
+            for (v in inkStrokes) v.background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = 2 * dp
+                setColor(workingInk)
+            }
             for (i in 0 until inkRow.childCount) {
                 val color = INK_CHOICES[i]
                 (inkRow.getChildAt(i).background as android.graphics.drawable.GradientDrawable).setStroke(
                     ((if (color == workingInk) 3 else 1) * dp).toInt(),
-                    if (color == workingInk) Color.parseColor("#60A5FA") else Color.parseColor("#475569")
+                    if (color == workingInk) Color.parseColor("#90CAF9") else Color.parseColor("#2C5A93")
                 )
             }
         }
@@ -738,6 +746,18 @@ class MainActivity : AppCompatActivity() {
                 chkShift.isChecked = item.shift
                 chkAlt.isChecked = item.alt
                 editChar.setText(item.key)
+
+                val previewLabel = itemView.findViewById<TextView>(R.id.textPreviewLabel)
+                val previewCombo = itemView.findViewById<TextView>(R.id.textPreviewCombo)
+                fun refreshPreview() {
+                    previewLabel.text = editLabel.text.toString().trim().ifEmpty { "Key" }
+                    previewCombo.text = comboOf(chkCtrl.isChecked, chkShift.isChecked, chkAlt.isChecked,
+                        editChar.text.toString().trim().ifEmpty { "A" })
+                }
+                refreshPreview()
+                editLabel.doAfterTextChanged { refreshPreview() }
+                editChar.doAfterTextChanged { refreshPreview() }
+                for (c in listOf(chkCtrl, chkShift, chkAlt)) c.setOnCheckedChangeListener { _, _ -> refreshPreview() }
 
                 btnDelete.setOnClickListener {
                     syncWorkingKeysFromViews()
@@ -834,7 +854,7 @@ class MainActivity : AppCompatActivity() {
 
         dialog.show()
         val dm = resources.displayMetrics
-        val targetWidth = (dm.widthPixels * 0.72f).coerceAtLeast(340f * dm.density).coerceAtMost(dm.widthPixels * 0.92f).toInt()
+        val targetWidth = (dm.widthPixels * 0.9f).coerceAtMost(1180f * dm.density).toInt()
         val targetHeight = (dm.heightPixels * 0.86f).toInt()
         dialog.window?.setLayout(targetWidth, targetHeight)
     }
@@ -920,9 +940,9 @@ class MainActivity : AppCompatActivity() {
         lastCompletedFrames = completed
         val connected = isInitialized.get() && fps > 0
 
-        textFps.text = if (connected) "${fps}fps" else "Wait"
+        textFps.text = if (connected) "${fps}fps" else "-- fps"
         statusDot.backgroundTintList = ColorStateList.valueOf(
-            if (connected) 0xFF4ADE80.toInt() else 0xFFFBBF24.toInt()
+            if (connected) 0xFF4CB86B.toInt() else 0xFFE0A93B.toInt()
         )
 
         // Auto dismiss initial connect card when stream starts flowing
@@ -931,7 +951,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         val channel = controlChannel
-        textRtt.text = if (channel != null && channel.rttMs > 0) "${channel.rttMs}ms" else "-- ms"
+        textRtt.text = when {
+            channel == null -> "-- ms"
+            channel.rttMs > 0 -> "${channel.rttMs}ms"
+            channel.hasClockOffset -> "<1ms"
+            else -> "-- ms"
+        }
 
         if (channel != null && channel.rttMs > 0) {
             inkOverlayView.setRoundTripMs(channel.rttMs, lastDecodeMsX10 / 10.0f)
@@ -945,37 +970,41 @@ class MainActivity : AppCompatActivity() {
     private fun renderTelemetry() {
         val channel = controlChannel
         val stats = lastStats
-        statusDetailText.text = buildString {
-            append("Android IP : ${shown(localIp)}\n")
-            append("PC IP      : ${shown(pcIp)}\n")
-            append("Session    : ")
-            append(
-                when {
-                    channel == null -> "off"
-                    channel.sessionId != 0 -> "0x%08x".format(channel.sessionId)
-                    else -> "handshaking"
-                }
-            )
-            append("   RTT ")
+        val body = buildString {
+            append("태블릿 IP\t${shown(localIp)}\n")
+            append("PC IP\t${shown(pcIp)}\n")
+            append("왕복 지연\t")
             append(when {
                 channel == null -> "-"
-                channel.rttMs > 0 -> "${channel.rttMs}ms"
-                channel.hasClockOffset -> "<1ms"
+                channel.rttMs > 0 -> "${channel.rttMs} ms"
+                channel.hasClockOffset -> "<1 ms"
                 else -> "-"
             })
-            append(if (channel?.hasClockOffset == true) " (synced)\n" else "\n")
-            append("Loss       : ")
+            append(if (channel?.hasClockOffset == true) " (시계 맞춤)\n" else "\n")
+            append("세션\t")
+            append(
+                when {
+                    channel == null -> "꺼짐"
+                    channel.sessionId != 0 -> "0x%08x".format(channel.sessionId)
+                    else -> "확인 중"
+                }
+            )
+            append("\n손실\t")
             append(if (stats != null) "%.1f%%".format(stats.lossPermille / 10.0) else "-")
-            append("   FEC rec ${stats?.recoveredFragments ?: 0}")
-            append("   PLI ${channel?.pliCount() ?: 0}\n")
-            append("Decoder    : queue ${decoderPipeline?.queueLength() ?: 0}")
-            append("   ${"%.1f".format(lastDecodeMsX10 / 10.0)}ms")
-            append("   drops ${decoderPipeline?.droppedFrames() ?: 0}\n")
-            append("Pen        : retries ${penSender?.retransmitCount() ?: 0}\n")
-            append("Eraser Key : $eraserHotkey ↔ $brushHotkey ($eraserMode)\n")
-            append("Custom Keys: ${customKeys.size} loaded\n")
+            append("   복구 ${stats?.recoveredFragments ?: 0}   화면 요청 ${channel?.pliCount() ?: 0}\n")
+            append("디코더\t대기 ${decoderPipeline?.queueLength() ?: 0}")
+            append("   ${"%.1f".format(lastDecodeMsX10 / 10.0)} ms")
+            append("   버림 ${decoderPipeline?.droppedFrames() ?: 0}\n")
+            append("펜 재전송\t${penSender?.retransmitCount() ?: 0}\n")
+            append("지우개 키\t$eraserHotkey ↔ $brushHotkey\n")
+            append("사용자 키\t${customKeys.size}개\n")
             append("${videoReassembler?.stats() ?: "UDP=0"}\n")
             append(decoder?.stats() ?: "decoder=none")
+        }
+        // Korean labels are wider than monospace cells, so align values on a tab stop.
+        statusDetailText.text = android.text.SpannableString(body).apply {
+            setSpan(android.text.style.TabStopSpan.Standard((84 * resources.displayMetrics.density).toInt()),
+                0, length, android.text.Spanned.SPAN_INCLUSIVE_INCLUSIVE)
         }
     }
 
@@ -1170,6 +1199,8 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_ERASER_HOTKEY = "eraser_hotkey"
         private const val KEY_BRUSH_HOTKEY = "brush_hotkey"
         private const val KEY_CUSTOM_KEYS = "custom_express_keys"
+        private const val PAPER = 0xFFE3F2FD.toInt()
+        private const val MUTED = 0xFF8FAAC6.toInt()
         private const val KEY_INK_COLOR = "ink_color"
         private val INK_CHOICES = intArrayOf(
             Color.BLACK, Color.WHITE,
