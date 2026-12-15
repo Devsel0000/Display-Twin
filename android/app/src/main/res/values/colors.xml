@@ -9,4 +9,16 @@
     <color name="white">#FFFFFFFF</color>
     <!-- The artwork's own rounded-square ground, so the adaptive mask blends into it. -->
     <color name="ic_launcher_background">#151A2C</color>
+    <!-- Display Twin v2: drawing materials. -->
+    <color name="dt_night">#071A36</color>
+    <color name="dt_night_2">#0B2347</color>
+    <color name="dt_rule">#1A355C</color>
+    <color name="dt_outline">#2C5A93</color>
+    <color name="dt_plate">#0D47A1</color>
+    <color name="dt_pencil">#90CAF9</color>
+    <color name="dt_paper">#E3F2FD</color>
+    <color name="dt_muted">#8FAAC6</color>
+    <color name="dt_wait">#E0A93B</color>
+    <color name="dt_live">#4CB86B</color>
+    <color name="dt_danger">#F08A8A</color>
 </resources>

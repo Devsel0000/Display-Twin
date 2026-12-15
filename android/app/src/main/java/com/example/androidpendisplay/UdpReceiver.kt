@@ -31,15 +31,7 @@ class UdpReceiver(
     private var receiveJob: Job? = null
     private val TAG = "UdpReceiver"
 
-    @Volatile private var allowedSource: String? = allowedSourceIp
-    @Volatile private var rejectedFromOtherSource = 0L
-
-    /** Follows the configured PC address; null accepts any sender. */
-    fun setAllowedSource(ip: String?) {
-        allowedSource = ip
-    }
-
-    fun rejectedCount(): Long = rejectedFromOtherSource
+    private val allowedSource: String? = allowedSourceIp
 
     fun start(): Boolean {
         if (isRunning.getAndSet(true)) {
@@ -69,11 +61,10 @@ class UdpReceiver(
                         if (packet.length <= 0) continue
 
                         val expected = allowedSource
-                        if (expected != null && packet.address?.hostAddress != expected) {
-                            rejectedFromOtherSource++
-                            continue
-                        }
-                        onDataReceived(packet.data.copyOf(packet.length), packet.length)
+                        if (expected != null && packet.address?.hostAddress != expected) continue
+                        // No copy: the reassembler copies out the payload
+                        // synchronously before the buffer is reused.
+                        onDataReceived(packet.data, packet.length)
                     } catch (e: SocketException) {
                         if (isRunning.get()) {
                             Log.e(TAG, "Socket error", e)

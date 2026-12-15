@@ -5,7 +5,6 @@
 #include <wrl/client.h>
 #include <atomic>
 #include <cstdint>
-#include <mutex>
 #include <vector>
 
 #include "../Interface/nvEncodeAPI.h"
@@ -18,9 +17,6 @@ public:
     ~NvencEncoder() override;
 
     bool Initialize(ID3D11Device* d3dDevice) override;
-
-    // Convenience: CopyInput() followed by Encode().
-    std::vector<uint8_t> EncodeFrame(ID3D11Texture2D* texture);
 
     // Split form, for callers that want to hand the captured surface back to
     // DXGI before spending time encoding. Call CopyInput(), release the
@@ -45,9 +41,6 @@ public:
     // Whether the last Encode() produced a keyframe, for the IDR
     // size/timing statistics the recovery loop is judged by.
     bool LastWasIdr() const override { return lastWasIdr_; }
-
-    int CurrentBitrateKbps() const { return bitrateKbps_; }
-    int CurrentFramerate() const { return framerate_; }
 
     // Timing breakdown of the last Encode() call. "Submit" is the blocking
     // nvEncEncodePicture call (GPU encode work in synchronous mode);
@@ -74,9 +67,6 @@ private:
     // the encode loop.
     std::atomic_bool forceIdr_{false};
     bool lastWasIdr_ = false;
-    // Reconfigure() (QoS thread) mutates encodeConfig_/initParams_, which
-    // Encode() reads indirectly through the driver - serialize the two.
-    std::mutex reconfigureMutex_;
     double lastSubmitMs_ = 0.0;
     double lastReadbackMs_ = 0.0;
     size_t lastBitstreamBytes_ = 0;
@@ -86,7 +76,6 @@ private:
     void* session_ = nullptr;
     NV_ENC_INITIALIZE_PARAMS initParams_{};
     NV_ENC_CONFIG encodeConfig_{};
-    NV_ENC_INPUT_PTR inputBuffer_ = nullptr;
     NV_ENC_OUTPUT_PTR bitstreamBuffer_ = nullptr;
     NV_ENC_REGISTERED_PTR registeredInput_ = nullptr;
 

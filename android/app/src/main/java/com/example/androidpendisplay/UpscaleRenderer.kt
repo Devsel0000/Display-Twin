@@ -49,6 +49,8 @@ class UpscaleRenderer(private val outSurface: Surface) {
     private var uTexMatrix = 0
     private var uSize = 0
     private val texMatrix = FloatArray(16)
+    private val surfaceWidth = IntArray(1)
+    private val surfaceHeight = IntArray(1)
     private val quad = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
         put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)).position(0)
     }
@@ -61,7 +63,10 @@ class UpscaleRenderer(private val outSurface: Surface) {
             ok = try { initGl() } catch (e: Exception) { Log.e(TAG, "GL init failed", e); false }
             done.countDown()
         }
-        if (!done.await(2, TimeUnit.SECONDS)) return false
+        if (!done.await(2, TimeUnit.SECONDS)) {
+            release()
+            return false
+        }
         if (!ok) release()
         return ok
     }
@@ -71,17 +76,36 @@ class UpscaleRenderer(private val outSurface: Surface) {
     }
 
     fun release() {
-        handler.post {
-            texture?.release(); texture = null
-            inputSurface?.release(); inputSurface = null
-            if (display != EGL14.EGL_NO_DISPLAY) {
-                EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
-                if (eglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, eglSurface)
-                if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context)
-                EGL14.eglTerminate(display)
+        if (!thread.isAlive) return
+        val done = CountDownLatch(1)
+        val posted = handler.post {
+            try {
+                texture?.release(); texture = null
+                inputSurface?.release(); inputSurface = null
+                if (display != EGL14.EGL_NO_DISPLAY) {
+                    EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                    if (eglSurface != EGL14.EGL_NO_SURFACE) {
+                        EGL14.eglDestroySurface(display, eglSurface)
+                        eglSurface = EGL14.EGL_NO_SURFACE
+                    }
+                    if (context != EGL14.EGL_NO_CONTEXT) {
+                        EGL14.eglDestroyContext(display, context)
+                        context = EGL14.EGL_NO_CONTEXT
+                    }
+                    EGL14.eglTerminate(display)
+                }
+                display = EGL14.EGL_NO_DISPLAY
+                thread.quitSafely()
+            } finally {
+                done.countDown()
             }
-            display = EGL14.EGL_NO_DISPLAY
-            thread.quitSafely()
+        }
+        if (posted) {
+            try {
+                done.await(1500, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
         }
     }
 
@@ -134,11 +158,9 @@ class UpscaleRenderer(private val outSurface: Surface) {
         try {
             st.updateTexImage()
             st.getTransformMatrix(texMatrix)
-            val w = IntArray(1)
-            val h = IntArray(1)
-            EGL14.eglQuerySurface(display, eglSurface, EGL14.EGL_WIDTH, w, 0)
-            EGL14.eglQuerySurface(display, eglSurface, EGL14.EGL_HEIGHT, h, 0)
-            GLES20.glViewport(0, 0, w[0], h[0])
+            EGL14.eglQuerySurface(display, eglSurface, EGL14.EGL_WIDTH, surfaceWidth, 0)
+            EGL14.eglQuerySurface(display, eglSurface, EGL14.EGL_HEIGHT, surfaceHeight, 0)
+            GLES20.glViewport(0, 0, surfaceWidth[0], surfaceHeight[0])
             GLES20.glUseProgram(program)
             GLES20.glUniformMatrix4fv(uTexMatrix, 1, false, texMatrix, 0)
             GLES20.glUniform2f(uSize, videoW.toFloat(), videoH.toFloat())
@@ -153,15 +175,23 @@ class UpscaleRenderer(private val outSurface: Surface) {
 
     private fun buildProgram(): Int? {
         val vs = compile(GLES20.GL_VERTEX_SHADER, VERTEX) ?: return null
-        val fs = compile(GLES20.GL_FRAGMENT_SHADER, FRAGMENT) ?: return null
+        val fs = compile(GLES20.GL_FRAGMENT_SHADER, FRAGMENT) ?: run {
+            GLES20.glDeleteShader(vs)
+            return null
+        }
         val p = GLES20.glCreateProgram()
         GLES20.glAttachShader(p, vs)
         GLES20.glAttachShader(p, fs)
-        GLES20.glBindAttribLocation(p, 0, "aPos")
         GLES20.glLinkProgram(p)
+        GLES20.glDeleteShader(vs)
+        GLES20.glDeleteShader(fs)
         val ok = IntArray(1)
         GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, ok, 0)
-        if (ok[0] == 0) { Log.e(TAG, "link: " + GLES20.glGetProgramInfoLog(p)); return null }
+        if (ok[0] == 0) {
+            Log.e(TAG, "link: " + GLES20.glGetProgramInfoLog(p))
+            GLES20.glDeleteProgram(p)
+            return null
+        }
         return p
     }
 

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="44dp"
+    android:layout_marginTop="4dp"
+    android:background="@drawable/express_btn_bg"
+    android:orientation="vertical"
+    android:gravity="center"
+    android:paddingStart="2dp"
+    android:paddingEnd="2dp"
+    android:clickable="true"
+    android:focusable="true">
+
+    <TextView
+        android:id="@+id/textDockCustomLabel"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Key"
+        android:textColor="@color/dt_paper"
+        android:textSize="11sp"
+        android:textStyle="bold"
+        android:ellipsize="end"
+        android:maxLines="1" />
+
+    <TextView
+        android:id="@+id/textDockCustomCombo"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="^S"
+        android:textColor="@color/dt_pencil"
+        android:textSize="9sp"
+        android:fontFamily="monospace"
+        android:ellipsize="end"
+        android:maxLines="1" />
+</LinearLayout>

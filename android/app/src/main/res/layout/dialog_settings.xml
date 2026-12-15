@@ -1,0 +1,502 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Settings v2: two columns. Left: how the pen behaves. Right: keys and the PC. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/dialog_bg"
+    android:orientation="vertical"
+    android:paddingStart="28dp"
+    android:paddingEnd="28dp"
+    android:paddingTop="22dp"
+    android:paddingBottom="20dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="태블릿 설정"
+            android:textColor="@color/dt_paper"
+            android:textSize="24sp"
+            android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/btnCloseSettingsIcon"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="@drawable/btn_close"
+            android:contentDescription="닫기"
+            android:text="" />
+    </LinearLayout>
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:layout_marginTop="14dp"
+        android:background="@color/dt_rule" />
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:fadeScrollbars="false"
+        android:scrollbars="vertical">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:baselineAligned="false"
+            android:orientation="horizontal"
+            android:paddingTop="18dp"
+            android:paddingBottom="8dp">
+
+            <!-- Left column -->
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="0dp"
+                    android:text="지우개 버튼"
+                    android:textColor="@color/dt_paper"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="그림 프로그램에 맞는 방식을 고르세요. 포토샵, 클립스튜디오, SAI는 단축키, OneNote와 화이트보드는 Windows Ink가 맞습니다."
+                    android:textColor="@color/dt_muted"
+                    android:textSize="13sp"
+                    android:lineSpacingMultiplier="1.15" />
+
+                <RadioGroup
+                    android:id="@+id/rgEraserMode"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:orientation="horizontal">
+
+                    <RadioButton
+                        android:id="@+id/rbEraserHotkey"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:minHeight="44dp"
+                        android:background="@drawable/seg_bg"
+                        android:button="@null"
+                        android:gravity="center"
+                        android:padding="8dp"
+                        android:text="단축키 보내기"
+                        android:textColor="@color/dt_paper"
+                        android:textSize="14sp"
+                        android:checked="true" />
+
+                    <RadioButton
+                        android:id="@+id/rbEraserInkFlag"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:minHeight="44dp"
+                        android:background="@drawable/seg_bg"
+                        android:button="@null"
+                        android:gravity="center"
+                        android:padding="8dp"
+                        android:text="Windows Ink 지우개"
+                        android:textColor="@color/dt_paper"
+                        android:textSize="14sp"
+                        android:layout_marginStart="8dp" />
+                </RadioGroup>
+
+                <LinearLayout
+                    android:id="@+id/layoutEraserKeyInput"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:orientation="vertical">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="0dp"
+                            android:layout_marginEnd="8dp"
+                            android:text="켤 때"
+                            android:textColor="@color/dt_muted"
+                            android:textSize="13sp" />
+
+                        <EditText
+                            android:id="@+id/editEraserKey"
+                            android:layout_width="56dp"
+                            android:layout_height="44dp"
+                            android:background="@drawable/input_field_bg"
+                            android:fontFamily="monospace"
+                            android:gravity="center"
+                            android:inputType="textCapCharacters"
+                            android:maxLength="5"
+                            android:text="E"
+                            android:textColor="@color/dt_paper"
+                            android:textSize="16sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="16dp"
+                            android:layout_marginEnd="8dp"
+                            android:text="끌 때"
+                            android:textColor="@color/dt_muted"
+                            android:textSize="13sp" />
+
+                        <EditText
+                            android:id="@+id/editBrushKey"
+                            android:layout_width="56dp"
+                            android:layout_height="44dp"
+                            android:background="@drawable/input_field_bg"
+                            android:fontFamily="monospace"
+                            android:gravity="center"
+                            android:inputType="textCapCharacters"
+                            android:maxLength="5"
+                            android:text="B"
+                            android:textColor="@color/dt_paper"
+                            android:textSize="16sp"
+                            android:textStyle="bold" />
+
+                        <View
+                            android:layout_width="0dp"
+                            android:layout_height="1dp"
+                            android:layout_weight="1" />
+
+                        <Button
+                            android:id="@+id/chipPresetE"
+                            android:layout_width="wrap_content"
+                            android:layout_height="40dp"
+                            android:background="@drawable/btn_secondary"
+                            android:minWidth="0dp"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp"
+                            android:stateListAnimator="@null"
+                            android:text="E ↔ B"
+                            android:textColor="@color/dt_paper"
+                            android:textSize="13sp" />
+
+                        <Button
+                            android:id="@+id/chipPresetB"
+                            android:layout_width="wrap_content"
+                            android:layout_height="40dp"
+                            android:background="@drawable/btn_secondary"
+                            android:minWidth="0dp"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp"
+                            android:stateListAnimator="@null"
+                            android:text="E 하나로"
+                            android:textColor="@color/dt_paper"
+                            android:textSize="13sp"
+                            android:layout_marginStart="6dp" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="28dp"
+                    android:text="미리보기 선 색상"
+                    android:textColor="@color/dt_paper"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="PC 화면보다 먼저 그려지는 선입니다. 어두운 그림에서는 밝은 색을 고르세요."
+                    android:textColor="@color/dt_muted"
+                    android:textSize="13sp"
+                    android:lineSpacingMultiplier="1.15" />
+
+                <LinearLayout
+                    android:id="@+id/inkColorRow"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:orientation="horizontal" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:orientation="horizontal">
+
+                    <FrameLayout
+                        android:layout_width="0dp"
+                        android:layout_height="52dp"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="8dp"
+                        android:background="#16181D">
+
+                        <View
+                            android:id="@+id/inkStrokeDark"
+                            android:layout_width="120dp"
+                            android:layout_height="4dp"
+                            android:layout_gravity="center"
+                            android:rotation="-8" />
+                    </FrameLayout>
+
+                    <FrameLayout
+                        android:layout_width="0dp"
+                        android:layout_height="52dp"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="8dp"
+                        android:background="#F4F4F2">
+
+                        <View
+                            android:id="@+id/inkStrokeLight"
+                            android:layout_width="120dp"
+                            android:layout_height="4dp"
+                            android:layout_gravity="center"
+                            android:rotation="-8" />
+                    </FrameLayout>
+                </LinearLayout>
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="28dp"
+                    android:text="독 위치"
+                    android:textColor="@color/dt_paper"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <RadioGroup
+                    android:id="@+id/rgDockPosition"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:orientation="horizontal">
+
+                    <RadioButton
+                        android:id="@+id/rbDockLeft"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:minHeight="44dp"
+                        android:background="@drawable/seg_bg"
+                        android:button="@null"
+                        android:gravity="center"
+                        android:padding="8dp"
+                        android:text="왼쪽&#10;오른손으로 그릴 때"
+                        android:textColor="@color/dt_paper"
+                        android:textSize="14sp"
+                        android:checked="true" />
+
+                    <RadioButton
+                        android:id="@+id/rbDockRight"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:minHeight="44dp"
+                        android:background="@drawable/seg_bg"
+                        android:button="@null"
+                        android:gravity="center"
+                        android:padding="8dp"
+                        android:text="오른쪽&#10;왼손으로 그릴 때"
+                        android:textColor="@color/dt_paper"
+                        android:textSize="14sp"
+                        android:layout_marginStart="8dp" />
+                </RadioGroup>
+            </LinearLayout>
+
+            <!-- Right column -->
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="32dp"
+                android:orientation="vertical">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="익스프레스 키"
+                        android:textColor="@color/dt_paper"
+                        android:textSize="16sp"
+                        android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/btnAddCustomKey"
+                            android:layout_width="wrap_content"
+                            android:layout_height="36dp"
+                            android:background="@drawable/btn_secondary"
+                            android:minWidth="0dp"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp"
+                            android:stateListAnimator="@null"
+                            android:text="키 추가"
+                            android:textColor="@color/dt_paper"
+                            android:textSize="13sp" />
+                </LinearLayout>
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="독에 놓을 단축키입니다. 왼쪽 버튼이 독에 보이는 모양입니다."
+                    android:textColor="@color/dt_muted"
+                    android:textSize="13sp"
+                    android:lineSpacingMultiplier="1.15" />
+
+                <LinearLayout
+                    android:id="@+id/customKeysContainer"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:orientation="vertical" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="24dp"
+                    android:text="PC 주소"
+                    android:textColor="@color/dt_paper"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <EditText
+                        android:id="@+id/editPcIp"
+                        android:layout_width="0dp"
+                        android:layout_height="48dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/input_field_bg"
+                        android:fontFamily="monospace"
+                        android:hint="192.168.0.10"
+                        android:inputType="textUri"
+                        android:paddingStart="14dp"
+                        android:paddingEnd="14dp"
+                        android:singleLine="true"
+                        android:textColor="@color/dt_paper"
+                        android:textColorHint="#4F6D93"
+                        android:textSize="18sp" />
+
+                        <Button
+                            android:id="@+id/btnDiscoverPc"
+                            android:layout_width="wrap_content"
+                            android:layout_height="48dp"
+                            android:background="@drawable/btn_secondary"
+                            android:minWidth="0dp"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp"
+                            android:stateListAnimator="@null"
+                            android:text="같은 Wi-Fi에서 찾기"
+                            android:textColor="@color/dt_paper"
+                            android:textSize="13sp"
+                            android:layout_marginStart="8dp" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/btnScanQr"
+                            android:layout_width="0dp"
+                            android:layout_height="44dp"
+                            android:background="@drawable/btn_secondary"
+                            android:minWidth="0dp"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp"
+                            android:stateListAnimator="@null"
+                            android:text="QR 코드 스캔"
+                            android:textColor="@color/dt_paper"
+                            android:textSize="13sp"
+                            android:layout_weight="1" />
+
+                        <Button
+                            android:id="@+id/btnOpenTethering"
+                            android:layout_width="0dp"
+                            android:layout_height="44dp"
+                            android:background="@drawable/btn_secondary"
+                            android:minWidth="0dp"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp"
+                            android:stateListAnimator="@null"
+                            android:text="USB 테더링 켜기"
+                            android:textColor="@color/dt_paper"
+                            android:textSize="13sp"
+                            android:layout_weight="1"
+                            android:layout_marginStart="8dp" />
+                </LinearLayout>
+            </LinearLayout>
+        </LinearLayout>
+    </ScrollView>
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:layout_marginBottom="14dp"
+        android:background="@color/dt_rule" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="end"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/btnCancelSettings"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:background="@drawable/btn_secondary"
+            android:paddingStart="24dp"
+            android:paddingEnd="24dp"
+            android:stateListAnimator="@null"
+            android:text="닫기"
+            android:textColor="@color/dt_paper"
+            android:textSize="15sp" />
+
+        <Button
+            android:id="@+id/btnSaveSettings"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:layout_marginStart="10dp"
+            android:background="@drawable/btn_primary"
+            android:paddingStart="32dp"
+            android:paddingEnd="32dp"
+            android:stateListAnimator="@null"
+            android:text="저장"
+            android:textColor="@color/dt_plate"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+</LinearLayout>

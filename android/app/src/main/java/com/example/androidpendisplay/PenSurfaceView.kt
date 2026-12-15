@@ -1,4 +1,4 @@
-package com.example.androidpendisplay
+﻿package com.example.androidpendisplay
 
 import android.content.Context
 import android.util.AttributeSet
@@ -17,9 +17,16 @@ class PenSurfaceView(context: Context, attrs: AttributeSet?) : SurfaceView(conte
     private var videoRect = RectF()
     private var lastX = 0.5f
     private var lastY = 0.5f
-    private var hasLastPoint = false
     /** Wired to ControlChannel.sendTouch by MainActivity. */
     var touchSink: ((List<Triple<Int, Float, Float>>) -> Unit)? = null
+        set(value) {
+            field = value
+            if (value == null) {
+                clearTouchState()
+            }
+        }
+    /** When true, stylus strokes are flagged as eraser even if using the pen tip. */
+    var isEraserMode: Boolean = false
     private var touchPending = false
     private var touchSwallow = false
     private var touchStartX = 0f
@@ -97,6 +104,7 @@ class PenSurfaceView(context: Context, attrs: AttributeSet?) : SurfaceView(conte
      * held finger (long-press) isn't taken for a lost one.
      */
     private fun handleTouch(event: MotionEvent) {
+        if (width <= 0 || height <= 0) return
         val ending = event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL
         val lifted = if (event.actionMasked == MotionEvent.ACTION_POINTER_UP) event.actionIndex else -1
         var contacts: List<Triple<Int, Float, Float>> = emptyList()
@@ -158,65 +166,86 @@ class PenSurfaceView(context: Context, attrs: AttributeSet?) : SurfaceView(conte
         }
     }
 
+    private fun clearTouchState() {
+        touchPending = false
+        touchSwallow = false
+        removeCallbacks(flushPending)
+        removeCallbacks(touchHeartbeat)
+        lastContacts = emptyList()
+    }
+
+    override fun onDetachedFromWindow() {
+        clearTouchState()
+        super.onDetachedFromWindow()
+    }
+
     private fun emitTouch(contacts: List<Triple<Int, Float, Float>>) {
+        // Muted fingers (palm next to the pen) would otherwise send an empty
+        // set on every MOVE; the PC already knows nothing is down.
+        if (contacts.isEmpty() && lastContacts.isEmpty()) return
         lastContacts = contacts
         touchSink?.invoke(contacts)
         removeCallbacks(touchHeartbeat)
-        if (contacts.isNotEmpty()) postDelayed(touchHeartbeat, TOUCH_HEARTBEAT_MS)
+        if (contacts.isNotEmpty() && touchSink != null && isAttachedToWindow) {
+            postDelayed(touchHeartbeat, TOUCH_HEARTBEAT_MS)
+        }
     }
 
     private val touchHeartbeat = object : Runnable {
         override fun run() {
-            touchSink?.invoke(lastContacts)
+            val sink = touchSink
+            if (sink == null || lastContacts.isEmpty() || !isAttachedToWindow) return
+            sink.invoke(lastContacts)
             postDelayed(this, TOUCH_HEARTBEAT_MS)
         }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val pointerIndex = event.actionIndex.coerceIn(0, (event.pointerCount - 1).coerceAtLeast(0))
-        val toolType = if (event.pointerCount > 0) event.getToolType(pointerIndex) else MotionEvent.TOOL_TYPE_UNKNOWN
-        if (toolType != MotionEvent.TOOL_TYPE_STYLUS && toolType != MotionEvent.TOOL_TYPE_FINGER) {
-            return super.onTouchEvent(event)
-        }
-
-        // Palm rejection: while the stylus is on the glass, the hand resting
-        // beside it registers as extra finger pointers. Swallow those rather
-        // than drawing with them, and mark the stylus packets so the PC log
-        // shows that rejection happened.
-        var stylusPresent = false
-        for (index in 0 until event.pointerCount) {
-            if (event.getToolType(index) == MotionEvent.TOOL_TYPE_STYLUS) {
-                stylusPresent = true
-                break
+        // Find the pen by tool type rather than trusting actionIndex: when
+        // the palm lands first it is pointer 0, the pen arrives as a
+        // POINTER_DOWN and every MOVE reports index 0 - so going by index
+        // sent the palm's events and dropped the pen's.
+        val penIndex = (0 until event.pointerCount).firstOrNull { isPen(event.getToolType(it)) }
+        if (penIndex != null) {
+            if (lastContacts.isNotEmpty() || touchPending) {
+                // Pen arrived while fingers were down: lift them on the PC
+                // and keep them muted until every finger is up.
+                touchPending = false
+                removeCallbacks(flushPending)
+                touchSwallow = true
+                emitTouch(emptyList())
             }
-        }
-        if (stylusPresent && lastContacts.isNotEmpty()) {
-            // Pen arrived while fingers were down: lift them on the PC.
-            lastContacts = emptyList()
-            removeCallbacks(touchHeartbeat)
-            touchSink?.invoke(lastContacts)
-        }
-        if (toolType == MotionEvent.TOOL_TYPE_FINGER) {
-            if (!stylusPresent) handleTouch(event)
+            // Palm rejection: the hand resting beside the pen shows up as
+            // extra finger pointers, which are simply not forwarded.
+            handlePenEvent(event, penIndex, palmRejected = event.pointerCount > 1)
             return true
         }
-
-        handlePenEvent(event, pointerIndex, toolType, palmRejected = stylusPresent && event.pointerCount > 1)
-        return true
+        if (event.getToolType(event.actionIndex) == MotionEvent.TOOL_TYPE_FINGER) {
+            handleTouch(event)
+            return true
+        }
+        return super.onTouchEvent(event)
     }
 
-    private fun handlePenEvent(event: MotionEvent, pointerIndex: Int, toolType: Int, palmRejected: Boolean) {
+    private fun isPen(toolType: Int) =
+        toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER
+
+    private fun handlePenEvent(event: MotionEvent, pointerIndex: Int, palmRejected: Boolean) {
         // No rate limit. A digitizer tops out around 240Hz and a pen packet
         // is 23 bytes, so throttling saves nothing worth having - and the
         // 2ms gate that used to sit here dropped whole batched events,
         // historical samples included.
+        val penIsActionPointer = event.actionIndex == pointerIndex
         val action = when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> 0
+            MotionEvent.ACTION_POINTER_DOWN -> if (penIsActionPointer) 0 else return
             MotionEvent.ACTION_MOVE -> 1
             MotionEvent.ACTION_UP -> 2
+            MotionEvent.ACTION_POINTER_UP -> if (penIsActionPointer) 2 else return
             MotionEvent.ACTION_CANCEL -> 3
             else -> return
         }
+        val toolType = event.getToolType(pointerIndex)
 
         // Fast strokes can batch multiple samples into one MOVE callback.
         // Forward the historical samples too so the PC side doesn't lose
@@ -252,7 +281,6 @@ class PenSurfaceView(context: Context, attrs: AttributeSet?) : SurfaceView(conte
         )
 
         if (action == 3) inkOverlay?.onPenCancel()
-        if (action == 2 || action == 3) hasLastPoint = false
     }
 
     private fun sendSample(
@@ -275,7 +303,6 @@ class PenSurfaceView(context: Context, attrs: AttributeSet?) : SurfaceView(conte
         if (insideVideo) {
             lastX = nx
             lastY = ny
-            hasLastPoint = true
         }
 
         // MotionEvent doesn't expose separate tiltX/tiltY axes: AXIS_TILT is
@@ -283,9 +310,11 @@ class PenSurfaceView(context: Context, attrs: AttributeSet?) : SurfaceView(conte
         // compass direction the pen leans toward. Decompose them into
         // (tiltX, tiltY) angles so the PC-side stylus tilt isn't fed the raw
         // orientation value.
-        val clampedPressure = pressure.coerceIn(0f, 1f)
-        val tiltX = tilt * sin(orientation)
-        val tiltY = -tilt * cos(orientation)
+        val clampedPressure = if (pressure.isFinite()) pressure.coerceIn(0f, 1f) else 0f
+        val safeTilt = if (tilt.isFinite()) tilt else 0f
+        val safeOrientation = if (orientation.isFinite()) orientation else 0f
+        val tiltX = safeTilt * sin(safeOrientation)
+        val tiltY = -safeTilt * cos(safeOrientation)
 
         // Draw locally immediately - see InkOverlayView. Skipped for
         // CANCEL (handled by onPenCancel) and for points outside the video
@@ -305,8 +334,10 @@ class PenSurfaceView(context: Context, attrs: AttributeSet?) : SurfaceView(conte
             pressure = clampedPressure,
             tiltX = tiltX,
             tiltY = tiltY,
-            stylus = toolType == MotionEvent.TOOL_TYPE_STYLUS,
-            eraser = false,
+            stylus = true,
+            // The eraser end of a pen (or an eraser button) reports its own
+            // tool type; the PC turns this flag into Windows Ink's eraser.
+            eraser = isEraserMode || toolType == MotionEvent.TOOL_TYPE_ERASER,
             palmRejected = palmRejected,
             upHasLastMove = upHasLastMove,
             timestampMs = timestampMs

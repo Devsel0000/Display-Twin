@@ -25,8 +25,14 @@ public:
 	int GetDesktopLeft() const { return desktopLeft_; }
 	int GetDesktopTop() const { return desktopTop_; }
 
-	// True while desktop duplication is unavailable (secure desktop, etc.).
-	bool IsDuplicationLost() const { return duplication_ == nullptr; }
+	// True when the display mode (width/height) changed or the D3D device was
+	// removed/reset, requiring capture + encoder re-creation.
+	bool NeedsReinit() const { return needsReinit_; }
+	bool ConsumeTargetRectChanged() {
+		const bool changed = targetRectChanged_;
+		targetRectChanged_ = false;
+		return changed;
+	}
 
 private:
 	// Drops the current duplication object and arms the recovery retry.
@@ -47,5 +53,7 @@ private:
 	int desktopTop_ = 0;
 	bool frameAcquired_ = false;
 	bool lostLogged_ = false;      // Log the loss/recovery once, not per frame.
+	bool needsReinit_ = false;
+	bool targetRectChanged_ = false;
 	ULONGLONG nextRetryTick_ = 0;  // GetTickCount64() gate for recovery retries.
 };

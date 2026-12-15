@@ -122,10 +122,14 @@ class DecoderPipeline(
     private fun loop() {
         while (running.get()) {
             val frame = try {
-                queue.poll(100, TimeUnit.MILLISECONDS)
+                queue.poll(IDLE_POLL_MS, TimeUnit.MILLISECONDS)
             } catch (e: InterruptedException) {
                 return
-            } ?: continue
+            }
+            if (frame == null) {
+                decoder.drainPending()
+                continue
+            }
 
             val startNs = System.nanoTime()
             val ok = decoder.decode(frame.data, frame.timestampMs * 1000L)
@@ -147,6 +151,9 @@ class DecoderPipeline(
     }
 
     companion object {
+        /** How often an idle decoder is checked for a frame it finished late. */
+        private const val IDLE_POLL_MS = 4L
+
         /** Four frames is ~66ms at 60fps: enough to absorb jitter, not enough to add visible lag. */
         const val QUEUE_CAPACITY = 4
 

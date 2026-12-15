@@ -32,6 +32,8 @@ PC 화면을 H.264로 인코딩해 UDP로 태블릿에 보내고, 태블릿의 �
    - USB 테더링이면 태블릿에서 USB 테더링을 켠 뒤 PC에서 *Detect tethering*
 4. PC에서 *Start*를 누르면 화면이 나타납니다.
 
+IP 주소는 방송·녹화에 노출되지 않도록 기본으로 가려집니다. PC는 오른쪽 위 *Show IP* 버튼(QR도 이때 표시), 태블릿은 상태 표시를 길게 누르면 보입니다.
+
 ## 빌드
 
 **PC** — Visual Studio (v145 툴셋, Windows SDK 10.0.26100) 에서 `host/PenDisplayPC.sln`을 x64로 빌드합니다. 명령줄에서는 PowerShell로:

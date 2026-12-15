@@ -68,16 +68,13 @@ private:
     std::atomic<int> targetTop_{0};
     std::atomic<int> targetWidth_{0};
     std::atomic<int> targetHeight_{0};
-    // InjectInput() runs on the UDP receive thread; ReleaseIfDown() is also
-    // called from the host's main loop thread on a session timeout/reset -
-    // atomic so that doesn't race with a concurrent InjectInput() call.
-    std::atomic<bool> tipDown_{false};
-    std::atomic<long> lastPixelX_{0};
-    std::atomic<long> lastPixelY_{0};
+    std::mutex penMutex_;
+    bool tipDown_ = false;
+    long lastPixelX_ = 0;
+    long lastPixelY_ = 0;
 
-    // Written on the UDP receive thread, read on the host loop thread.
-    std::atomic<uint32_t> pressureSamples_{0};
-    std::atomic<uint32_t> pressureMin_{0};
-    std::atomic<uint32_t> pressureMax_{0};
-    std::atomic<uint32_t> pressureLast_{0};
+    uint32_t pressureSamples_ = 0;
+    uint32_t pressureMin_ = 0;
+    uint32_t pressureMax_ = 0;
+    uint32_t pressureLast_ = 0;
 };

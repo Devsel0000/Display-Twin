@@ -46,6 +46,8 @@ void TestSequenceComparison() {
     std::printf("sequence comparison\n");
     CHECK(IsSequenceNewer(2, 1));
     CHECK(!IsSequenceNewer(1, 2));
+    CHECK(!IsSequenceNewer(1, 1));
+    CHECK(!IsSequenceNewer(65535, 65535));
     // Rollover: 0 is newer than 65535, not 65535 older by 65535.
     CHECK(IsSequenceNewer(0, 65535));
     CHECK(!IsSequenceNewer(65535, 0));
@@ -114,6 +116,21 @@ void TestFecRecoversOneLostFragment() {
     const auto parity = BuildFecPackets(5, 5, 5, frame);
     // Group 1 holds a single fragment, so only group 0 produces parity.
     CHECK(parity.size() == 1);
+
+    // Scratch-buffer streaming variants must match Build* byte for byte.
+    std::vector<uint8_t> scratch;
+    std::vector<std::vector<uint8_t>> streamedData;
+    ForEachVideoPacket(5, 5, 5, frame, scratch, [&](const uint8_t* d, size_t n) {
+        streamedData.emplace_back(d, d + n);
+        return true;
+    });
+    CHECK(streamedData == data);
+    std::vector<std::vector<uint8_t>> streamedParity;
+    ForEachFecPacket(5, 5, 5, frame, scratch, [&](const uint8_t* d, size_t n) {
+        streamedParity.emplace_back(d, d + n);
+        return true;
+    });
+    CHECK(streamedParity == parity);
 
     VideoPacketView view;
     const uint8_t* payload = nullptr;

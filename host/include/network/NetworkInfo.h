@@ -15,6 +15,7 @@ struct AdapterInfo {
     std::string ipv4;         // This PC's address on the adapter
     std::string gateway;      // Gateway address (the tablet, when tethering)
     bool likelyTethering = false;
+    bool isWifi = false;
     unsigned long ifIndex = 0;       // For DeprioritizeAdapterRoute()/RestoreAdapterMetric()
     unsigned long currentMetric = 0; // Windows' current route metric for this adapter
     bool usesAutomaticMetric = true;
@@ -41,3 +42,7 @@ bool DeprioritizeAdapterRoute(unsigned long ifIndex);
 
 // Reverts to Windows' automatic metric calculation for this adapter.
 bool RestoreAdapterAutoMetric(unsigned long ifIndex);
+
+// Replaces every dotted IPv4 address in text with ***.***.***.***.
+// Used for the on-screen log (until Show IP) and the session log file.
+std::string MaskIps(const std::string& text);

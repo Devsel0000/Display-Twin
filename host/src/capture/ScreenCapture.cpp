@@ -117,12 +117,8 @@ bool ScreenCapture::Initialize() {
         std::cerr << "[ERROR] DuplicateOutput failed: 0x" << std::hex << hr << std::endl;
         if (hr == E_ACCESSDENIED) {
             std::cerr << "[INFO] Desktop capture access was denied. Run the host elevated and make sure Windows is not on the secure desktop." << std::endl;
-        }
-        if (hr == DXGI_ERROR_UNSUPPORTED) {
+        } else if (hr == DXGI_ERROR_UNSUPPORTED) {
             std::cerr << "[INFO] Desktop Duplication not supported on this system." << std::endl;
-        }
-        else if (hr == E_ACCESSDENIED) {
-            std::cerr << "[INFO] Access denied while creating desktop duplication." << std::endl;
         }
         return false;
     }
@@ -160,19 +156,26 @@ bool ScreenCapture::TryRecreateDuplication() {
 
     // A mode switch can change the desktop size while duplication was down.
     // The encoder was created for the old size and CopyResource requires
-    // matching dimensions, so warn loudly rather than streaming nothing.
+    // matching dimensions, so flag re-init so the host rebuilds capture+encoder.
     DXGI_OUTPUT_DESC desc{};
     if (SUCCEEDED(output_->GetDesc(&desc))) {
         // The monitor may also have moved within the virtual desktop while
         // duplication was down; keep the pen mapping origin in sync.
-        desktopLeft_ = desc.DesktopCoordinates.left;
-        desktopTop_ = desc.DesktopCoordinates.top;
+        if (desc.DesktopCoordinates.left != desktopLeft_ ||
+            desc.DesktopCoordinates.top != desktopTop_) {
+            desktopLeft_ = desc.DesktopCoordinates.left;
+            desktopTop_ = desc.DesktopCoordinates.top;
+            targetRectChanged_ = true;
+        }
         const int newWidth = desc.DesktopCoordinates.right - desc.DesktopCoordinates.left;
         const int newHeight = desc.DesktopCoordinates.bottom - desc.DesktopCoordinates.top;
         if (newWidth != width_ || newHeight != height_) {
             std::cerr << "[ScreenCapture] Desktop resolution changed from " << width_ << "x" << height_
                 << " to " << newWidth << "x" << newHeight
-                << ". The encoder is still set to the old size - restart the host." << std::endl;
+                << " - reinitializing capture and encoder." << std::endl;
+            needsReinit_ = true;
+            duplication_.Reset();
+            return false;
         }
     }
 
@@ -209,10 +212,10 @@ bool ScreenCapture::CaptureFrame() {
     }
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
         // The D3D device itself is gone. NVENC still holds a reference to it,
-        // so a silent partial recovery here would leave the encoder pointing
-        // at a dead device - surface it instead of hiding it.
+        // so signal the host to tear down and recreate capture + encoder.
         std::cerr << "[ScreenCapture] D3D device removed/reset (0x" << std::hex << hr
-            << std::dec << "). Restart the host to recover." << std::endl;
+            << std::dec << "). Reinitializing capture and encoder..." << std::endl;
+        needsReinit_ = true;
         MarkDuplicationLost("device removed");
         return false;
     }

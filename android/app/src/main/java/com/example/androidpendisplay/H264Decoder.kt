@@ -26,6 +26,7 @@ class H264Decoder(
             return false
         }
 
+        var codec: MediaCodec? = null
         return try {
             val format = MediaFormat.createVideoFormat(
                 MediaFormat.MIMETYPE_VIDEO_AVC,
@@ -41,7 +42,7 @@ class H264Decoder(
                 setInteger(MediaFormat.KEY_OPERATING_RATE, 60)
             }
 
-            val codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
             val caps = codec.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
             if (caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)) {
                 format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
@@ -53,16 +54,17 @@ class H264Decoder(
 
             Log.d(TAG, "Using decoder: ${codec.name}")
 
-            mediaCodec = codec.apply {
-                configure(format, surface, null, 0)
-                start()
-                setVideoScalingMode(MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT)
-            }
+            codec.configure(format, surface, null, 0)
+            codec.start()
+            codec.setVideoScalingMode(MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT)
+            mediaCodec = codec
 
             Log.d(TAG, "Decoder initialized successfully")
             true
         } catch (e: Exception) {
             Log.e(TAG, "Init failed", e)
+            try { codec?.release() } catch (_: Exception) {}
+            mediaCodec = null
             false
         }
     }
@@ -96,48 +98,26 @@ class H264Decoder(
 
         try {
             // ✅ 입력 버퍼 처리 (타임아웃 10ms)
-            val inputIndex = codec.dequeueInputBuffer(10_000)
-            if (inputIndex >= 0) {
-                val inputBuffer = codec.getInputBuffer(inputIndex)
-                if (inputBuffer != null) {
-                    inputBuffer.clear()
-                    if (data.size > inputBuffer.remaining()) return false
-                    inputBuffer.put(data)
-                    codec.queueInputBuffer(inputIndex, 0, data.size, timestampUs, 0)
-                    inputCounter++
-                    if (inputCounter == 1L || inputCounter % 30L == 0L || containsIdr(data)) {
-                        Log.d(TAG, "Queued AU #$inputCounter size=${data.size} idr=${containsIdr(data)} bytes=${hexPrefix(data)} ptsUs=$timestampUs")
-                    }
-                }
+            var inputIndex = codec.dequeueInputBuffer(10_000)
+            if (inputIndex < 0) {
+                drain(codec, 0)
+                inputIndex = codec.dequeueInputBuffer(10_000)
+            }
+            if (inputIndex < 0) {
+                Log.w(TAG, "No input buffer available; dropping frame to resync")
+                return false
+            }
+            val inputBuffer = codec.getInputBuffer(inputIndex) ?: return false
+            inputBuffer.clear()
+            if (data.size > inputBuffer.remaining()) return false
+            inputBuffer.put(data)
+            codec.queueInputBuffer(inputIndex, 0, data.size, timestampUs, 0)
+            inputCounter++
+            if (inputCounter == 1L || inputCounter % 300L == 0L) {
+                Log.d(TAG, "Queued AU #$inputCounter size=${data.size} ptsUs=$timestampUs")
             }
 
-            // ✅ 출력 버퍼 처리 (타임아웃 10ms)
-            val bufferInfo = MediaCodec.BufferInfo()
-            var outputIndex = codec.dequeueOutputBuffer(bufferInfo, 10_000)
-            while (true) {
-                when {
-                    outputIndex >= 0 -> {
-                        codec.releaseOutputBuffer(outputIndex, true)
-                        frameCounter++
-                        if (frameCounter == 1L || frameCounter % 30L == 0L) {
-                            Log.d(TAG, "Rendered frame #$frameCounter size=${bufferInfo.size} ptsUs=${bufferInfo.presentationTimeUs}")
-                        }
-                    }
-                    outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                        // The decoder resolves the real stream dimensions from the
-                        // SPS, which may differ from the 1920x1080 hint passed at
-                        // configure() time (e.g. a non-FHD PC monitor). Report it so
-                        // the view can size its letterbox/touch-mapping correctly.
-                        val format = codec.outputFormat
-                        val width = format.getInteger(MediaFormat.KEY_WIDTH)
-                        val height = format.getInteger(MediaFormat.KEY_HEIGHT)
-                        Log.d(TAG, "Output format changed: ${width}x$height")
-                        onVideoSizeChanged?.invoke(width, height)
-                    }
-                    else -> break // INFO_TRY_AGAIN_LATER or INFO_OUTPUT_BUFFERS_CHANGED
-                }
-                outputIndex = codec.dequeueOutputBuffer(bufferInfo, 0)
-            }
+            drain(codec, OUTPUT_WAIT_US)
         } catch (e: Exception) {
             lastError = e.javaClass.simpleName + ": " + (e.message ?: "")
             Log.e(TAG, "Decode error", e)
@@ -146,14 +126,57 @@ class H264Decoder(
         return true
     }
 
+    /**
+     * Renders any frame the codec finished after [decode] stopped waiting.
+     * Without this a frame that took longer than [OUTPUT_WAIT_US] stayed in
+     * the codec until the *next* input arrived - on a static screen that is
+     * the 1fps keepalive, so the last change of a stroke could show up a
+     * second late.
+     */
     @Synchronized
-    fun getFrameCount(): Long = frameCounter
+    fun drainPending() {
+        val codec = mediaCodec ?: return
+        try {
+            drain(codec, 0)
+        } catch (e: Exception) {
+            lastError = e.javaClass.simpleName + ": " + (e.message ?: "")
+        }
+    }
+
+    private fun drain(codec: MediaCodec, firstWaitUs: Long) {
+        val bufferInfo = MediaCodec.BufferInfo()
+        var outputIndex = codec.dequeueOutputBuffer(bufferInfo, firstWaitUs)
+        while (true) {
+            when {
+                outputIndex >= 0 -> {
+                    codec.releaseOutputBuffer(outputIndex, true)
+                    frameCounter++
+                    if (frameCounter == 1L || frameCounter % 300L == 0L) {
+                        Log.d(TAG, "Rendered frame #$frameCounter size=${bufferInfo.size} ptsUs=${bufferInfo.presentationTimeUs}")
+                    }
+                }
+                outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    // The decoder resolves the real stream dimensions from the
+                    // SPS, which may differ from the 1920x1080 hint passed at
+                    // configure() time (e.g. a non-FHD PC monitor). Report it so
+                    // the view can size its letterbox/touch-mapping correctly.
+                    val format = codec.outputFormat
+                    val width = format.getInteger(MediaFormat.KEY_WIDTH)
+                    val height = format.getInteger(MediaFormat.KEY_HEIGHT)
+                    Log.d(TAG, "Output format changed: ${width}x$height")
+                    onVideoSizeChanged?.invoke(width, height)
+                }
+                else -> break // INFO_TRY_AGAIN_LATER or INFO_OUTPUT_BUFFERS_CHANGED
+            }
+            outputIndex = codec.dequeueOutputBuffer(bufferInfo, 0)
+        }
+    }
 
     fun stats(): String = "input=$inputCounter rendered=$frameCounter error=$lastError"
 
-    private fun containsIdr(data: ByteArray): Boolean = isKeyframe(data)
-
     companion object {
+        private const val OUTPUT_WAIT_US = 10_000L
+
         /**
          * True when this access unit contains an IDR slice.
          *
@@ -163,13 +186,19 @@ class H264Decoder(
          * spreads across the picture until the periodic keyframe.
          */
         fun isKeyframe(data: ByteArray): Boolean {
-            for (i in 0 until data.size - 4) {
+            for (i in 0 until data.size - 3) {
                 val startCode = (data[i].toInt() == 0 && data[i + 1].toInt() == 0 &&
                         ((data[i + 2].toInt() == 1) ||
-                                (data[i + 2].toInt() == 0 && data[i + 3].toInt() == 1)))
+                                (i + 3 < data.size && data[i + 2].toInt() == 0 && data[i + 3].toInt() == 1)))
                 if (!startCode) continue
                 val headerIndex = if (data[i + 2].toInt() == 1) i + 3 else i + 4
-                if (headerIndex < data.size && (data[headerIndex].toInt() and 0x1f) == 5) return true
+                if (headerIndex >= data.size) continue
+                when (data[headerIndex].toInt() and 0x1f) {
+                    5 -> return true
+                    // First slice is non-IDR, so the whole access unit is:
+                    // stops a P-frame from being scanned end to end.
+                    1 -> return false
+                }
             }
             // Some encoders use 4-byte length-prefixed NAL units instead of
             // Annex-B start codes. Accept both forms.
@@ -186,9 +215,6 @@ class H264Decoder(
             return false
         }
     }
-
-    private fun hexPrefix(data: ByteArray): String = data.take(16)
-        .joinToString(separator = "") { "%02x".format(it.toInt() and 0xff) }
 
     @Synchronized
     fun release() {

@@ -39,7 +39,8 @@ public:
 private:
     SOCKET sock_ = INVALID_SOCKET;
     mutable std::mutex addrMutex_;
-    sockaddr_in addr_;
+    sockaddr_in addr_{};
+    bool hasDestination_ = false;
     int port_ = 0;
     bool winsockStarted_ = false;
 };
@@ -60,7 +61,6 @@ public:
 
     bool SendTo(const sockaddr_in& destination, const uint8_t* data, size_t length);
     bool SendTo(const sockaddr_in& destination, const std::vector<uint8_t>& data);
-    bool SendToIp(const std::string& ip, int port, const std::vector<uint8_t>& data);
 
 private:
     static DWORD WINAPI ReceiveThread(LPVOID param);
@@ -109,6 +109,7 @@ private:
     bool winsockStarted_ = false;
 
     bool sourceLockEnabled_ = false;
+    mutable std::mutex sourceLockMutex_;
     std::atomic_bool sourceLocked_{ false };
     sockaddr_in lockedSource_{};
     std::atomic<ULONGLONG> lastPacketTick_{ 0 };

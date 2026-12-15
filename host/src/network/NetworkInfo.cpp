@@ -16,6 +16,7 @@
 #include <netioapi.h>  // GetIpInterfaceEntry / SetIpInterfaceEntry
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 
 #pragma comment(lib, "iphlpapi.lib")
@@ -96,14 +97,26 @@ std::vector<AdapterInfo> EnumerateIPv4Adapters() {
         // Android USB tethering shows up as an RNDIS/"Internet Sharing"
         // device. Match on both the description and the friendly name since
         // OEM drivers word these differently.
+        info.isWifi = (adapter->IfType == IF_TYPE_IEEE80211) ||
+                      ContainsNoCase(info.description, "wireless") ||
+                      ContainsNoCase(info.description, "wi-fi") ||
+                      ContainsNoCase(info.description, "wifi") ||
+                      ContainsNoCase(info.description, "802.11") ||
+                      ContainsNoCase(info.name, "wi-fi") ||
+                      ContainsNoCase(info.name, "wifi") ||
+                      ContainsNoCase(info.name, "wireless") ||
+                      ContainsNoCase(info.name, "wlan");
+
         info.likelyTethering =
-            ContainsNoCase(info.description, "rndis") ||
-            ContainsNoCase(info.description, "internet sharing") ||
-            ContainsNoCase(info.description, "usb") ||
-            ContainsNoCase(info.name, "rndis") ||
-            ContainsNoCase(info.name, "usb");
+            !info.isWifi && (
+                ContainsNoCase(info.description, "rndis") ||
+                ContainsNoCase(info.description, "internet sharing") ||
+                ContainsNoCase(info.description, "usb") ||
+                ContainsNoCase(info.name, "rndis") ||
+                ContainsNoCase(info.name, "usb"));
 
         MIB_IPINTERFACE_ROW row{};
+        InitializeIpInterfaceEntry(&row);
         row.Family = AF_INET;
         row.InterfaceIndex = info.ifIndex;
         if (GetIpInterfaceEntry(&row) == NO_ERROR) {
@@ -126,6 +139,7 @@ std::vector<AdapterInfo> EnumerateIPv4Adapters() {
 
 bool DeprioritizeAdapterRoute(unsigned long ifIndex) {
     MIB_IPINTERFACE_ROW row{};
+    InitializeIpInterfaceEntry(&row);
     row.Family = AF_INET;
     row.InterfaceIndex = ifIndex;
     if (GetIpInterfaceEntry(&row) != NO_ERROR) return false;
@@ -136,9 +150,33 @@ bool DeprioritizeAdapterRoute(unsigned long ifIndex) {
 
 bool RestoreAdapterAutoMetric(unsigned long ifIndex) {
     MIB_IPINTERFACE_ROW row{};
+    InitializeIpInterfaceEntry(&row);
     row.Family = AF_INET;
     row.InterfaceIndex = ifIndex;
     if (GetIpInterfaceEntry(&row) != NO_ERROR) return false;
     row.UseAutomaticMetric = TRUE;
     return SetIpInterfaceEntry(&row) == NO_ERROR;
+}
+
+std::string MaskIps(const std::string& text) {
+    std::string out;
+    size_t i = 0;
+    while (i < text.size()) {
+        size_t j = i;
+        int parts = 0, digits = 0;
+        bool ok = true;
+        while (j < text.size() && (std::isdigit(static_cast<unsigned char>(text[j])) || text[j] == '.')) {
+            if (text[j] == '.') { ok = ok && digits > 0; digits = 0; ++parts; }
+            else if (++digits > 3) ok = false;
+            ++j;
+        }
+        if (j > i && ok && parts == 3 && digits > 0 &&
+            (i == 0 || !std::isalnum(static_cast<unsigned char>(text[i - 1])))) {
+            out += "***.***.***.***";
+            i = j;
+        } else {
+            out += text[i++];
+        }
+    }
+    return out;
 }

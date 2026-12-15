@@ -1,0 +1,320 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/expressEdgeRoot"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:orientation="horizontal"
+    android:gravity="center_vertical"
+    android:clipChildren="false"
+    android:clipToPadding="false"
+    android:padding="2dp">
+
+    <!-- Main Express Dock Panel -->
+    <LinearLayout
+        android:id="@+id/expressDockPanel"
+        android:layout_width="68dp"
+        android:layout_height="wrap_content"
+        android:background="@drawable/express_edge_bg"
+        android:orientation="vertical"
+        android:gravity="center_horizontal"
+        android:paddingTop="8dp"
+        android:paddingBottom="8dp"
+        android:paddingStart="4dp"
+        android:paddingEnd="4dp">
+
+        <!-- Top Status Capsule -->
+        <LinearLayout
+            android:id="@+id/statusHeader"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:gravity="center"
+            android:background="@drawable/express_btn_bg"
+            android:paddingTop="6dp"
+            android:paddingBottom="6dp"
+            android:clickable="true"
+            android:focusable="true">
+
+            <View
+                android:id="@+id/statusDot"
+                android:layout_width="9dp"
+                android:layout_height="9dp"
+                android:background="@drawable/status_dot" />
+
+            <TextView
+                android:id="@+id/textFps"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:text="-- fps"
+                android:textColor="@color/dt_paper"
+                android:textSize="10sp"
+                android:fontFamily="monospace"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/textRtt"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="-- ms"
+                android:textColor="@color/dt_muted"
+                android:textSize="9sp"
+                android:fontFamily="monospace" />
+        </LinearLayout>
+
+        <!-- Divider -->
+        <View
+            android:layout_width="36dp"
+            android:layout_height="1dp"
+            android:layout_marginTop="6dp"
+            android:layout_marginBottom="6dp"
+            android:background="@color/dt_rule" />
+
+        <!-- Scrollable Button Container for Native + Custom Keys -->
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:background="@android:color/transparent"
+            android:scrollbars="none"
+            android:overScrollMode="never">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@android:color/transparent"
+                android:orientation="vertical">
+
+                <!-- 1. Undo Button -->
+                <LinearLayout
+                    android:id="@+id/btnUndo"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:background="@drawable/express_btn_bg"
+                    android:orientation="vertical"
+                    android:gravity="center"
+                    android:clickable="true"
+                    android:focusable="true">
+
+                    <ImageView
+                        android:layout_width="18dp"
+                        android:layout_height="18dp"
+                        android:src="@drawable/ic_undo"
+                        android:tint="@color/dt_paper"
+                        android:contentDescription="Undo" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Undo"
+                        android:textColor="@color/dt_muted"
+                        android:textSize="9sp" />
+                </LinearLayout>
+
+                <!-- 2. Redo Button -->
+                <LinearLayout
+                    android:id="@+id/btnRedo"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:layout_marginTop="4dp"
+                    android:background="@drawable/express_btn_bg"
+                    android:orientation="vertical"
+                    android:gravity="center"
+                    android:clickable="true"
+                    android:focusable="true">
+
+                    <ImageView
+                        android:layout_width="18dp"
+                        android:layout_height="18dp"
+                        android:src="@drawable/ic_redo"
+                        android:tint="@color/dt_paper"
+                        android:contentDescription="Redo" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Redo"
+                        android:textColor="@color/dt_muted"
+                        android:textSize="9sp" />
+                </LinearLayout>
+
+                <!-- 3. Eraser Toggle Button -->
+                <LinearLayout
+                    android:id="@+id/btnEraser"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:layout_marginTop="4dp"
+                    android:background="@drawable/express_btn_bg"
+                    android:orientation="vertical"
+                    android:gravity="center"
+                    android:clickable="true"
+                    android:focusable="true">
+
+                    <ImageView
+                        android:id="@+id/iconEraser"
+                        android:layout_width="18dp"
+                        android:layout_height="18dp"
+                        android:src="@drawable/ic_eraser"
+                        android:tint="@color/dt_paper"
+                        android:contentDescription="Eraser" />
+
+                    <TextView
+                        android:id="@+id/textEraser"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Eraser"
+                        android:textColor="@color/dt_muted"
+                        android:textSize="9sp" />
+                </LinearLayout>
+
+                <!-- 4. Palm / Touch Lock Button -->
+                <LinearLayout
+                    android:id="@+id/btnTouchLock"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:layout_marginTop="4dp"
+                    android:background="@drawable/express_btn_bg"
+                    android:orientation="vertical"
+                    android:gravity="center"
+                    android:clickable="true"
+                    android:focusable="true">
+
+                    <ImageView
+                        android:id="@+id/iconTouchLock"
+                        android:layout_width="18dp"
+                        android:layout_height="18dp"
+                        android:src="@drawable/ic_touch_lock"
+                        android:tint="@color/dt_paper"
+                        android:contentDescription="Touch Lock" />
+
+                    <TextView
+                        android:id="@+id/textTouchLock"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Palm"
+                        android:textColor="@color/dt_muted"
+                        android:textSize="9sp" />
+                </LinearLayout>
+
+                <!-- Dynamic Container for User Custom Express Keys -->
+                <LinearLayout
+                    android:id="@+id/dockCustomKeysContainer"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical" />
+
+            </LinearLayout>
+        </ScrollView>
+
+        <!-- Divider -->
+        <View
+            android:layout_width="36dp"
+            android:layout_height="1dp"
+            android:layout_marginTop="6dp"
+            android:layout_marginBottom="6dp"
+            android:background="@color/dt_rule" />
+
+        <!-- 5. Settings Button -->
+        <LinearLayout
+            android:id="@+id/btnSettings"
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
+            android:background="@drawable/express_btn_bg"
+            android:gravity="center"
+            android:clickable="true"
+            android:focusable="true">
+
+            <ImageView
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:src="@drawable/ic_settings"
+                android:tint="@color/dt_paper"
+                android:contentDescription="Settings" />
+        </LinearLayout>
+
+    </LinearLayout>
+
+    <!-- Edge Fold/Unfold Handle -->
+    <LinearLayout
+        android:id="@+id/btnFoldHandle"
+        android:layout_width="22dp"
+        android:layout_height="56dp"
+        android:layout_marginStart="2dp"
+        android:background="@drawable/express_fold_handle_bg"
+        android:gravity="center"
+        android:clickable="true"
+        android:focusable="true">
+
+        <ImageView
+            android:id="@+id/iconFoldArrow"
+            android:layout_width="16dp"
+            android:layout_height="16dp"
+            android:src="@drawable/ic_chevron_left"
+            android:tint="@color/dt_paper"
+            android:contentDescription="Toggle Dock" />
+    </LinearLayout>
+
+    <!-- Expanded Diagnostic Details Panel -->
+    <LinearLayout
+        android:id="@+id/statusDetailPanel"
+        android:layout_width="300dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="6dp"
+        android:background="@drawable/express_edge_bg"
+        android:orientation="vertical"
+        android:padding="14dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="연결 상태"
+                android:textColor="@color/dt_paper"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btnToggleIp"
+                android:layout_width="wrap_content"
+                android:layout_height="30dp"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:background="@drawable/btn_secondary"
+                android:text="IP 보기"
+                android:textColor="@color/dt_paper"
+                android:textSize="12sp"
+                android:stateListAnimator="@null" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/statusDetailText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:textColor="@color/dt_paper"
+            android:textSize="12sp"
+            android:fontFamily="monospace"
+            android:lineSpacingExtra="2dp" />
+
+        <Button
+            android:id="@+id/btnRequestKeyframe"
+            android:layout_width="match_parent"
+            android:layout_height="36dp"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/btn_secondary"
+            android:text="화면 새로 받기"
+            android:textColor="@color/dt_paper"
+            android:textSize="13sp"
+            android:stateListAnimator="@null" />
+    </LinearLayout>
+
+</LinearLayout>

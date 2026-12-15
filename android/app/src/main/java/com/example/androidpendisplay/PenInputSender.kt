@@ -9,7 +9,9 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 /**
@@ -38,8 +40,9 @@ class PenInputSender(
 ) {
     private class PendingAck(val bytes: ByteArray, var sentAtMs: Long, var attempts: Int)
 
-    private var socket: DatagramSocket? = null
-    private var address: InetAddress? = null
+    @Volatile private var socket: DatagramSocket? = null
+    @Volatile private var address: InetAddress? = null
+    private val closed = AtomicBoolean(false)
     private var sequence = 0
     private val sendExecutor = Executors.newSingleThreadExecutor()
     private val retryExecutor = Executors.newSingleThreadScheduledExecutor()
@@ -108,11 +111,14 @@ class PenInputSender(
         if (stylus) flags = flags or FLAG_STYLUS
         if (upHasLastMove) flags = flags or FLAG_UP_HAS_LAST_MOVE
         packet.put(flags.toByte())
-        packet.putShort((pressure.coerceIn(0f, 1f) * 4095f).roundToInt().coerceAtLeast(1).toShort())
+        val safePressure = if (pressure.isFinite()) pressure.coerceIn(0f, 1f) else 0f
+        val safeX = if (x.isFinite()) x.coerceIn(0f, 1f) else 0f
+        val safeY = if (y.isFinite()) y.coerceIn(0f, 1f) else 0f
+        packet.putShort((safePressure * 4095f).roundToInt().coerceAtLeast(1).toShort())
         packet.put(tiltByte(tiltX))
         packet.put(tiltByte(tiltY))
-        packet.putShort((x.coerceIn(0f, 1f) * 32767f).roundToInt().toShort())
-        packet.putShort((y.coerceIn(0f, 1f) * 32767f).roundToInt().toShort())
+        packet.putShort((safeX * 32767f).roundToInt().toShort())
+        packet.putShort((safeY * 32767f).roundToInt().toShort())
         packet.putInt(timestampMs.toInt())
         val bytes = packet.array().copyOf(packet.position())
 
@@ -123,20 +129,25 @@ class PenInputSender(
     }
 
     private fun transmit(bytes: ByteArray) {
+        if (closed.get() || sendExecutor.isShutdown) return
         // All network I/O - including the lazy (re)connect - happens on the
         // single-thread executor so the UI/touch thread never blocks.
-        sendExecutor.execute {
-            try {
-                if (socket == null || address == null) {
-                    if (!connectBlocking()) return@execute
+        try {
+            sendExecutor.execute {
+                if (closed.get()) return@execute
+                try {
+                    if (socket == null || address == null) {
+                        if (!connectBlocking()) return@execute
+                    }
+                    val destination = address ?: return@execute
+                    socket?.send(DatagramPacket(bytes, bytes.size, destination, port))
+                } catch (e: Exception) {
+                    if (!closed.get()) Log.e(tag, "Async send error", e)
+                    socket?.close()
+                    socket = null
                 }
-                val destination = address ?: return@execute
-                socket?.send(DatagramPacket(bytes, bytes.size, destination, port))
-            } catch (e: Exception) {
-                Log.e(tag, "Async send error", e)
-                socket?.close()
-                socket = null
             }
+        } catch (_: RejectedExecutionException) {
         }
     }
 
@@ -167,11 +178,13 @@ class PenInputSender(
     }
 
     private fun tiltByte(radians: Float): Byte {
-        val degrees = (radians * 180f / Math.PI.toFloat()).coerceIn(-90f, 90f)
+        val safeRadians = if (radians.isFinite()) radians else 0f
+        val degrees = (safeRadians * 180f / Math.PI.toFloat()).coerceIn(-90f, 90f)
         return (degrees + 90f).roundToInt().coerceIn(0, 180).toByte()
     }
 
     fun close() {
+        if (closed.getAndSet(true)) return
         retryExecutor.shutdownNow()
         sendExecutor.shutdownNow()
         pendingAcks.clear()

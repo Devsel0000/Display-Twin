@@ -101,7 +101,16 @@ bool MediaFoundationEncoder::Initialize(ID3D11Device* d3dDevice) {
     }
 
     nv12_.assign(static_cast<size_t>(width_) * height_ * 3 / 2, 0);
-    scaledRgb_.assign(static_cast<size_t>(width_) * height_ * 3, 0);
+
+    MFT_OUTPUT_STREAM_INFO outInfo{};
+    transform_->GetOutputStreamInfo(0, &outInfo);
+    const DWORD outSize = std::max<DWORD>(outInfo.cbSize, 1u << 20);
+    if (FAILED(MFCreateMemoryBuffer(outSize, &outputBuffer_)) ||
+        FAILED(MFCreateSample(&outputSample_))) {
+        Release();
+        return false;
+    }
+    outputSample_->AddBuffer(outputBuffer_.Get());
 
     transform_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
     transform_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
@@ -218,67 +227,101 @@ bool MediaFoundationEncoder::CopyInput(ID3D11Texture2D* texture) {
     return true;
 }
 
-// Box filter straight into NV12: each destination pixel averages the source
-// pixels it covers, which is what keeps downscaled text readable (nearest
-// neighbour drops half the strokes).
+// Single-pass box-filter downscale + BT.601 studio-range BGRA -> NV12.
+// Avoids an intermediate RGB pass and uses a direct path when 1:1.
 void MediaFoundationEncoder::ConvertToNv12(const uint8_t* bgra, int srcWidth, int srcHeight, int srcPitch) {
     const int dstW = width_;
     const int dstH = height_;
-    uint8_t* rgb = scaledRgb_.data();
-
-    for (int y = 0; y < dstH; ++y) {
-        const int y0 = y * srcHeight / dstH;
-        int y1 = (y + 1) * srcHeight / dstH;
-        if (y1 <= y0) y1 = y0 + 1;
-        for (int x = 0; x < dstW; ++x) {
-            const int x0 = x * srcWidth / dstW;
-            int x1 = (x + 1) * srcWidth / dstW;
-            if (x1 <= x0) x1 = x0 + 1;
-
-            uint32_t b = 0, g = 0, r = 0, n = 0;
-            for (int sy = y0; sy < y1; ++sy) {
-                const uint8_t* row = bgra + static_cast<size_t>(sy) * srcPitch + static_cast<size_t>(x0) * 4;
-                for (int sx = x0; sx < x1; ++sx, row += 4) {
-                    b += row[0];
-                    g += row[1];
-                    r += row[2];
-                    ++n;
-                }
-            }
-            uint8_t* out = rgb + (static_cast<size_t>(y) * dstW + x) * 3;
-            out[0] = static_cast<uint8_t>(b / n);
-            out[1] = static_cast<uint8_t>(g / n);
-            out[2] = static_cast<uint8_t>(r / n);
-        }
-    }
-
-    // BT.601 studio range, the same conversion the MFT would do internally.
     uint8_t* yPlane = nv12_.data();
     uint8_t* uvPlane = nv12_.data() + static_cast<size_t>(dstW) * dstH;
-    for (int y = 0; y < dstH; ++y) {
-        for (int x = 0; x < dstW; ++x) {
-            const uint8_t* p = rgb + (static_cast<size_t>(y) * dstW + x) * 3;
-            const int luma = (66 * p[2] + 129 * p[1] + 25 * p[0] + 128) >> 8;
-            yPlane[static_cast<size_t>(y) * dstW + x] = static_cast<uint8_t>(luma + 16);
-        }
-    }
-    for (int y = 0; y < dstH; y += 2) {
-        for (int x = 0; x < dstW; x += 2) {
-            uint32_t b = 0, g = 0, r = 0;
-            for (int dy = 0; dy < 2; ++dy) {
-                for (int dx = 0; dx < 2; ++dx) {
-                    const uint8_t* p = rgb + (static_cast<size_t>(y + dy) * dstW + (x + dx)) * 3;
-                    b += p[0];
-                    g += p[1];
-                    r += p[2];
-                }
+
+    auto rgbToY = [](int r, int g, int b) -> uint8_t {
+        return static_cast<uint8_t>(((66 * r + 129 * g + 25 * b + 128) >> 8) + 16);
+    };
+
+    if (srcWidth == dstW && srcHeight == dstH) {
+        for (int y = 0; y < dstH; y += 2) {
+            const uint8_t* row0 = bgra + static_cast<size_t>(y) * srcPitch;
+            const uint8_t* row1 = row0 + srcPitch;
+            uint8_t* yRow0 = yPlane + static_cast<size_t>(y) * dstW;
+            uint8_t* yRow1 = yRow0 + dstW;
+            uint8_t* uvRow = uvPlane + static_cast<size_t>(y / 2) * dstW;
+
+            for (int x = 0; x < dstW; x += 2) {
+                const uint8_t* p00 = row0 + static_cast<size_t>(x) * 4;
+                const uint8_t* p01 = p00 + 4;
+                const uint8_t* p10 = row1 + static_cast<size_t>(x) * 4;
+                const uint8_t* p11 = p10 + 4;
+
+                yRow0[x]     = rgbToY(p00[2], p00[1], p00[0]);
+                yRow0[x + 1] = rgbToY(p01[2], p01[1], p01[0]);
+                yRow1[x]     = rgbToY(p10[2], p10[1], p10[0]);
+                yRow1[x + 1] = rgbToY(p11[2], p11[1], p11[0]);
+
+                const int bb = (static_cast<int>(p00[0]) + p01[0] + p10[0] + p11[0]) >> 2;
+                const int gg = (static_cast<int>(p00[1]) + p01[1] + p10[1] + p11[1]) >> 2;
+                const int rr = (static_cast<int>(p00[2]) + p01[2] + p10[2] + p11[2]) >> 2;
+                uvRow[x]     = ClampByte(((-38 * rr - 74 * gg + 112 * bb + 128) >> 8) + 128);
+                uvRow[x + 1] = ClampByte(((112 * rr - 94 * gg - 18 * bb + 128) >> 8) + 128);
             }
-            const int bb = static_cast<int>(b / 4), gg = static_cast<int>(g / 4), rr = static_cast<int>(r / 4);
-            const int u = ((-38 * rr - 74 * gg + 112 * bb + 128) >> 8) + 128;
-            const int v = ((112 * rr - 94 * gg - 18 * bb + 128) >> 8) + 128;
-            uint8_t* uv = uvPlane + (static_cast<size_t>(y / 2) * dstW) + x;
-            uv[0] = ClampByte(u);
-            uv[1] = ClampByte(v);
+        }
+        return;
+    }
+
+    auto boxSample = [&](int x0, int x1, int y0, int y1, int& outR, int& outG, int& outB) {
+        uint32_t b = 0, g = 0, r = 0, n = 0;
+        for (int sy = y0; sy < y1; ++sy) {
+            const uint8_t* row = bgra + static_cast<size_t>(sy) * srcPitch + static_cast<size_t>(x0) * 4;
+            for (int sx = x0; sx < x1; ++sx, row += 4) {
+                b += row[0];
+                g += row[1];
+                r += row[2];
+                ++n;
+            }
+        }
+        outB = static_cast<int>(b / n);
+        outG = static_cast<int>(g / n);
+        outR = static_cast<int>(r / n);
+    };
+
+    for (int y = 0; y < dstH; y += 2) {
+        const int y0a = y * srcHeight / dstH;
+        int y1a = (y + 1) * srcHeight / dstH;
+        if (y1a <= y0a) y1a = y0a + 1;
+
+        const int y0b = (y + 1) * srcHeight / dstH;
+        int y1b = (y + 2) * srcHeight / dstH;
+        if (y1b <= y0b) y1b = y0b + 1;
+
+        uint8_t* yRow0 = yPlane + static_cast<size_t>(y) * dstW;
+        uint8_t* yRow1 = yRow0 + dstW;
+        uint8_t* uvRow = uvPlane + static_cast<size_t>(y / 2) * dstW;
+
+        for (int x = 0; x < dstW; x += 2) {
+            const int x0a = x * srcWidth / dstW;
+            int x1a = (x + 1) * srcWidth / dstW;
+            if (x1a <= x0a) x1a = x0a + 1;
+
+            const int x0b = (x + 1) * srcWidth / dstW;
+            int x1b = (x + 2) * srcWidth / dstW;
+            if (x1b <= x0b) x1b = x0b + 1;
+
+            int r00, g00, b00, r01, g01, b01, r10, g10, b10, r11, g11, b11;
+            boxSample(x0a, x1a, y0a, y1a, r00, g00, b00);
+            boxSample(x0b, x1b, y0a, y1a, r01, g01, b01);
+            boxSample(x0a, x1a, y0b, y1b, r10, g10, b10);
+            boxSample(x0b, x1b, y0b, y1b, r11, g11, b11);
+
+            yRow0[x]     = rgbToY(r00, g00, b00);
+            yRow0[x + 1] = rgbToY(r01, g01, b01);
+            yRow1[x]     = rgbToY(r10, g10, b10);
+            yRow1[x + 1] = rgbToY(r11, g11, b11);
+
+            const int bb = (b00 + b01 + b10 + b11) >> 2;
+            const int gg = (g00 + g01 + g10 + g11) >> 2;
+            const int rr = (r00 + r01 + r10 + r11) >> 2;
+            uvRow[x]     = ClampByte(((-38 * rr - 74 * gg + 112 * bb + 128) >> 8) + 128);
+            uvRow[x + 1] = ClampByte(((112 * rr - 94 * gg - 18 * bb + 128) >> 8) + 128);
         }
     }
 }
@@ -287,7 +330,6 @@ std::vector<uint8_t> MediaFoundationEncoder::Encode() {
     std::vector<uint8_t> output;
     if (!transform_ || !haveFrame_) return output;
 
-    std::lock_guard<std::mutex> guard(reconfigureMutex_);
     const auto start = std::chrono::steady_clock::now();
 
     if (forceIdr_.exchange(false)) {
@@ -305,9 +347,10 @@ std::vector<uint8_t> MediaFoundationEncoder::Encode() {
     ComPtr<IMFSample> sample;
     if (FAILED(MFCreateSample(&sample))) return output;
     sample->AddBuffer(buffer.Get());
-    sample->SetSampleTime(frameIndex_ * kHnsPerSecond / std::max(1, framerate_));
-    sample->SetSampleDuration(kHnsPerSecond / std::max(1, framerate_));
-    ++frameIndex_;
+    const int64_t frameDurationHns = kHnsPerSecond / std::max(1, framerate_);
+    sample->SetSampleTime(sampleTimeHns_);
+    sample->SetSampleDuration(frameDurationHns);
+    sampleTimeHns_ += frameDurationHns;
 
     HRESULT hr = transform_->ProcessInput(0, sample.Get(), 0);
     if (FAILED(hr)) {
@@ -315,19 +358,14 @@ std::vector<uint8_t> MediaFoundationEncoder::Encode() {
         return output;
     }
 
-    MFT_OUTPUT_STREAM_INFO info{};
-    transform_->GetOutputStreamInfo(0, &info);
     lastWasIdr_ = false;
+    lastBitstreamBytes_ = 0;
 
     for (;;) {
-        ComPtr<IMFMediaBuffer> outBuffer;
-        if (FAILED(MFCreateMemoryBuffer(std::max<DWORD>(info.cbSize, 1u << 20), &outBuffer))) break;
-        ComPtr<IMFSample> outSample;
-        if (FAILED(MFCreateSample(&outSample))) break;
-        outSample->AddBuffer(outBuffer.Get());
+        outputBuffer_->SetCurrentLength(0);
 
         MFT_OUTPUT_DATA_BUFFER data{};
-        data.pSample = outSample.Get();
+        data.pSample = outputSample_.Get();
         DWORD status = 0;
         hr = transform_->ProcessOutput(0, 1, &data, &status);
         if (data.pEvents) data.pEvents->Release();
@@ -338,14 +376,14 @@ std::vector<uint8_t> MediaFoundationEncoder::Encode() {
         }
 
         UINT32 cleanPoint = 0;
-        outSample->GetUINT32(MFSampleExtension_CleanPoint, &cleanPoint);
+        outputSample_->GetUINT32(MFSampleExtension_CleanPoint, &cleanPoint);
         if (cleanPoint) {
             lastWasIdr_ = true;
             output.insert(output.end(), sequenceHeader_.begin(), sequenceHeader_.end());
         }
 
         ComPtr<IMFMediaBuffer> contiguous;
-        if (SUCCEEDED(outSample->ConvertToContiguousBuffer(&contiguous))) {
+        if (SUCCEEDED(outputSample_->ConvertToContiguousBuffer(&contiguous))) {
             BYTE* bytes = nullptr;
             DWORD length = 0;
             if (SUCCEEDED(contiguous->Lock(&bytes, nullptr, &length))) {
@@ -362,7 +400,6 @@ std::vector<uint8_t> MediaFoundationEncoder::Encode() {
 }
 
 bool MediaFoundationEncoder::Reconfigure(int bitrateKbps, int framerate) {
-    std::lock_guard<std::mutex> guard(reconfigureMutex_);
     const int newBitrate = std::min(bitrateKbps > 0 ? bitrateKbps : bitrateKbps_, kMaxBitrateKbps);
     if (framerate > 0) framerate_ = framerate;  // Only paces the caller; the MFT keeps its rate.
     if (newBitrate == bitrateKbps_) return true;
@@ -377,6 +414,8 @@ void MediaFoundationEncoder::Release() {
         transform_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
         transform_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
     }
+    outputSample_.Reset();
+    outputBuffer_.Reset();
     codecApi_.Reset();
     transform_.Reset();
     staging_.Reset();
