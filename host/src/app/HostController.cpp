@@ -1,4 +1,4 @@
-#include "app/HostController.h"
+﻿#include "app/HostController.h"
 
 #include "app/HostConfig.h"
 #include "capture/ScreenCapture.h"
@@ -206,6 +206,16 @@ void HostController::UpdateTabletIp(const std::string& ip) {
     pendingPenReset_ = true;
 }
 
+std::string HostController::GetConnectedIp() const {
+    std::lock_guard<std::mutex> lock(connectedIpMutex_);
+    return connectedIp_;
+}
+
+void HostController::SetConnectedIp(const std::string& ip) {
+    std::lock_guard<std::mutex> lock(connectedIpMutex_);
+    connectedIp_ = ip;
+}
+
 void HostController::Run(HostSettings settings, LogCallback rawLog) {
     // Every log line also goes to logs/session_<timestamp>.log so a problem
     // that only shows up after twenty minutes of drawing can be read back
@@ -229,8 +239,23 @@ void HostController::Run(HostSettings settings, LogCallback rawLog) {
     };
 
     Log(log, std::string("[PC] Starting host (") + kHostVersion + ")...");
-    ScreenCapture capture;
-    if (!capture.Initialize()) {
+    auto createEncoder = [&](ScreenCapture& cap, int fps, int bitrate) -> std::unique_ptr<IVideoEncoder> {
+        std::unique_ptr<IVideoEncoder> enc(new NvencEncoder(
+            cap.GetWidth(), cap.GetHeight(), fps, bitrate));
+        if (!enc->Initialize(cap.GetD3DDevice())) {
+            Log(log, "[WARN] NVENC unavailable - falling back to the software H.264 encoder "
+                     "(capped at 720p, expect higher latency)");
+            enc.reset(new MediaFoundationEncoder(
+                cap.GetWidth(), cap.GetHeight(), fps, bitrate));
+            if (!enc->Initialize(cap.GetD3DDevice())) {
+                return nullptr;
+            }
+        }
+        return enc;
+    };
+
+    std::unique_ptr<ScreenCapture> capturePtr(new ScreenCapture());
+    if (!capturePtr->Initialize()) {
         Log(log, "[ERROR] ScreenCapture initialization failed");
         running_ = false;
         return;
@@ -238,31 +263,24 @@ void HostController::Run(HostSettings settings, LogCallback rawLog) {
 
     {
         std::ostringstream caps;
-        caps << "[PC] Capturing " << capture.GetWidth() << "x" << capture.GetHeight()
-             << " at desktop origin (" << capture.GetDesktopLeft() << "," << capture.GetDesktopTop()
+        caps << "[PC] Capturing " << capturePtr->GetWidth() << "x" << capturePtr->GetHeight()
+             << " at desktop origin (" << capturePtr->GetDesktopLeft() << "," << capturePtr->GetDesktopTop()
              << ") -> encoding at " << settings.framerate << "fps / "
              << settings.bitrateKbps << "kbps";
         Log(log, caps.str());
     }
 
-    // NVENC when there is an NVIDIA GPU, Windows' own software H.264 encoder
-    // otherwise. The software path caps the picture at 720p and costs real
-    // latency (see MediaFoundationEncoder) - it is there so the host runs at
-    // all on a machine without a discrete GPU.
-    std::unique_ptr<IVideoEncoder> encoderPtr(new NvencEncoder(
-        capture.GetWidth(), capture.GetHeight(), settings.framerate, settings.bitrateKbps));
-    if (!encoderPtr->Initialize(capture.GetD3DDevice())) {
-        Log(log, "[WARN] NVENC unavailable - falling back to the software H.264 encoder "
-                 "(capped at 720p, expect higher latency)");
-        encoderPtr.reset(new MediaFoundationEncoder(
-            capture.GetWidth(), capture.GetHeight(), settings.framerate, settings.bitrateKbps));
-        if (!encoderPtr->Initialize(capture.GetD3DDevice())) {
-            Log(log, "[ERROR] No usable H.264 encoder: NVENC and Media Foundation both failed");
-            running_ = false;
-            return;
-        }
+    std::mutex encoderMutex;
+    std::unique_ptr<IVideoEncoder> encoderPtr = createEncoder(*capturePtr, settings.framerate, settings.bitrateKbps);
+    if (!encoderPtr) {
+        Log(log, "[ERROR] No usable H.264 encoder: NVENC and Media Foundation both failed");
+        running_ = false;
+        return;
     }
-    IVideoEncoder& encoder = *encoderPtr;
+    auto requestEncoderKeyframe = [&]() {
+        std::lock_guard<std::mutex> lock(encoderMutex);
+        if (encoderPtr) encoderPtr->RequestKeyframe();
+    };
 
     UdpSender videoSender(settings.tabletIp, settings.videoPort);
     if (!videoSender.IsValid()) {
@@ -276,8 +294,8 @@ void HostController::Run(HostSettings settings, LogCallback rawLog) {
     // Pen coordinates are normalized against the video the tablet shows, so
     // they must land on the rectangle we actually capture - not on whatever
     // GetSystemMetrics considers "the screen".
-    virtualPen.SetTargetRect(capture.GetDesktopLeft(), capture.GetDesktopTop(),
-                             capture.GetWidth(), capture.GetHeight());
+    virtualPen.SetTargetRect(capturePtr->GetDesktopLeft(), capturePtr->GetDesktopTop(),
+                             capturePtr->GetWidth(), capturePtr->GetHeight());
 
     // ---- Session state, shared with the control-channel thread ----
     std::mutex sessionMutex;
@@ -400,11 +418,13 @@ void HostController::Run(HostSettings settings, LogCallback rawLog) {
     // Over USB tethering (the tablet is that adapter's gateway) loss is
     // essentially nil, so skip it there and save the airtime/latency.
     std::atomic<bool> useFec{settings.enableFec};
+    std::atomic<bool> isUsbLink{false};
     auto updateFec = [&](const std::string& tabletIp) {
         bool usb = false;
         for (const AdapterInfo& adapter : EnumerateIPv4Adapters()) {
             if (adapter.likelyTethering && adapter.gateway == tabletIp) { usb = true; break; }
         }
+        isUsbLink.store(usb);
         useFec.store(settings.enableFec && !usb);
         Log(log, std::string("[Net] FEC ") + (useFec.load() ? "on" : "off") +
                      (usb ? " (USB tethering link)" : ""));
@@ -471,13 +491,14 @@ void HostController::Run(HostSettings settings, LogCallback rawLog) {
             // video should go, which also covers the tethering-IP-changed
             // case without the user pressing anything.
             const std::string ip = IpToString(from);
+            SetConnectedIp(ip);
             if (videoSender.SetDestination(ip)) {
                 Log(log, "[Session] WELCOME id=" + std::to_string(assigned) + " -> " + ip +
                              "; video destination updated");
                 updateFec(ip);
             }
             resetPenSession("new session");
-            encoder.RequestKeyframe();
+            requestEncoderKeyframe();
             break;
         }
         case kControlPing: {
@@ -502,7 +523,7 @@ void HostController::Run(HostSettings settings, LogCallback rawLog) {
             const uint64_t last = lastKeyframeRequestMs.load();
             if (now - last >= kPliMinIntervalMs) {
                 lastKeyframeRequestMs.store(now);
-                encoder.RequestKeyframe();
+                requestEncoderKeyframe();
             }
             break;
         }
@@ -528,6 +549,7 @@ void HostController::Run(HostSettings settings, LogCallback rawLog) {
                 std::lock_guard<std::mutex> lock(sessionMutex);
                 if (!sessionActive || !SameHost(sessionAddress, from)) break;
             }
+            refreshSession(from, now);
             const int n = std::min<int>(view.payload[0], VirtualPen::kMaxTouchContacts);
             if (view.payloadLength < static_cast<size_t>(1 + 5 * n)) break;
             VirtualPen::TouchContact contacts[VirtualPen::kMaxTouchContacts];
@@ -536,6 +558,57 @@ void HostController::Run(HostSettings settings, LogCallback rawLog) {
                 contacts[i] = {p[0], ReadU16BE(p + 1) / 32767.0f, ReadU16BE(p + 3) / 32767.0f};
             }
             virtualPen.InjectTouch(contacts, n);
+            break;
+        }
+        case kControlHotkey: {
+            if (view.payloadLength < 2) break;
+            {
+                std::lock_guard<std::mutex> lock(sessionMutex);
+                if (!sessionActive || !SameHost(sessionAddress, from)) break;
+            }
+            refreshSession(from, now);
+            const uint8_t mods = view.payload[0];
+            const uint8_t vk = view.payload[1];
+            const uint8_t action = (view.payloadLength >= 3) ? view.payload[2] : kHotkeyActionTap;
+            if (action > kHotkeyActionUp) break;
+
+            std::vector<INPUT> inputs;
+            auto addKey = [&](WORD vkey, bool up) {
+                INPUT in{};
+                in.type = INPUT_KEYBOARD;
+                in.ki.wVk = vkey;
+                if (up) in.ki.dwFlags = KEYEVENTF_KEYUP;
+                inputs.push_back(in);
+            };
+
+            if (action == kHotkeyActionTap) {
+                if (mods & kHotkeyModCtrl)  addKey(VK_CONTROL, false);
+                if (mods & kHotkeyModShift) addKey(VK_SHIFT, false);
+                if (mods & kHotkeyModAlt)   addKey(VK_MENU, false);
+                if (mods & kHotkeyModWin)   addKey(VK_LWIN, false);
+                if (vk != 0) addKey(vk, false);
+                if (vk != 0) addKey(vk, true);
+                if (mods & kHotkeyModWin)   addKey(VK_LWIN, true);
+                if (mods & kHotkeyModAlt)   addKey(VK_MENU, true);
+                if (mods & kHotkeyModShift) addKey(VK_SHIFT, true);
+                if (mods & kHotkeyModCtrl)  addKey(VK_CONTROL, true);
+            } else if (action == kHotkeyActionDown) {
+                if (mods & kHotkeyModCtrl)  addKey(VK_CONTROL, false);
+                if (mods & kHotkeyModShift) addKey(VK_SHIFT, false);
+                if (mods & kHotkeyModAlt)   addKey(VK_MENU, false);
+                if (mods & kHotkeyModWin)   addKey(VK_LWIN, false);
+                if (vk != 0) addKey(vk, false);
+            } else if (action == kHotkeyActionUp) {
+                if (vk != 0) addKey(vk, true);
+                if (mods & kHotkeyModWin)   addKey(VK_LWIN, true);
+                if (mods & kHotkeyModAlt)   addKey(VK_MENU, true);
+                if (mods & kHotkeyModShift) addKey(VK_SHIFT, true);
+                if (mods & kHotkeyModCtrl)  addKey(VK_CONTROL, true);
+            }
+
+            if (!inputs.empty()) {
+                SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
+            }
             break;
         }
         default:
@@ -574,9 +647,10 @@ void HostController::Run(HostSettings settings, LogCallback rawLog) {
     uint16_t frameId = 0;
     uint32_t frameCounter = 0;
 
-    QosController qos(settings.framerate, settings.bitrateKbps);
+    const int effectiveBaseBitrate = std::min(settings.bitrateKbps, encoderPtr->MaxBitrateKbps());
+    QosController qos(settings.framerate, effectiveBaseBitrate);
     stats_.qosFps.store(static_cast<uint32_t>(settings.framerate), std::memory_order_relaxed);
-    stats_.qosBitrateKbps.store(static_cast<uint32_t>(settings.bitrateKbps), std::memory_order_relaxed);
+    stats_.qosBitrateKbps.store(static_cast<uint32_t>(effectiveBaseBitrate), std::memory_order_relaxed);
     uint64_t nextQosMs = SteadyMs() + kQosIntervalMs;
     float lastEncodeMsAvg = 0.0f;
 
@@ -599,30 +673,69 @@ void HostController::Run(HostSettings settings, LogCallback rawLog) {
     uint64_t lastIdrSentMs = SteadyMs();
     bool haveEncoderInput = false;
 
+    std::vector<uint8_t> packetScratch;
+    packetScratch.reserve(kVideoHeaderSize + kVideoFragmentPayload);
+
+    auto paceBurst = [](int& pausesUsed) {
+        if (pausesUsed >= 10) return;
+        ++pausesUsed;
+        const auto target = std::chrono::steady_clock::now() + std::chrono::microseconds(150);
+        while (std::chrono::steady_clock::now() < target) {
+            SwitchToThread();
+        }
+    };
+
     auto sendEncodedFrame = [&](const std::vector<uint8_t>& encoded, uint64_t nowMs) {
         if (encoded.empty()) return false;
+        const size_t totalData = VideoFragmentCountFor(encoded.size());
+        if (totalData == 0 || totalData > 0xFFFFu) return false;
+
         uint32_t activeSession = 0;
         {
             std::lock_guard<std::mutex> lock(sessionMutex);
             activeSession = sessionActive ? sessionId : 0;
         }
         const auto timestamp = static_cast<uint32_t>(nowMs);
-        auto packets = BuildVideoPackets(activeSession, frameId, timestamp, encoded);
-        bool sent = !packets.empty();
-        for (const auto& packet : packets) {
-            if (!videoSender.Send(packet)) { sent = false; break; }
-        }
+        const bool paceWifi = !isUsbLink.load() && totalData > 16;
+        int packetsInBurst = 0;
+        int pausesUsed = 0;
+
+        bool sent = true;
+        size_t sentPackets = 0;
+        ForEachVideoPacket(activeSession, frameId, timestamp, encoded, packetScratch,
+            [&](const uint8_t* data, size_t len) {
+                if (!videoSender.Send(data, len)) {
+                    sent = false;
+                    return false;
+                }
+                ++sentPackets;
+                if (paceWifi && ++packetsInBurst >= 12) {
+                    packetsInBurst = 0;
+                    paceBurst(pausesUsed);
+                }
+                return true;
+            });
+        if (sentPackets == 0) sent = false;
+
         if (sent && useFec.load()) {
-            for (const auto& parity : BuildFecPackets(activeSession, frameId, timestamp, encoded)) {
-                if (!videoSender.Send(parity)) break;  // Parity is best-effort.
-            }
+            ForEachFecPacket(activeSession, frameId, timestamp, encoded, packetScratch,
+                [&](const uint8_t* data, size_t len) {
+                    if (!videoSender.Send(data, len)) {
+                        return false;  // Parity is best-effort.
+                    }
+                    if (paceWifi && ++packetsInBurst >= 12) {
+                        packetsInBurst = 0;
+                        paceBurst(pausesUsed);
+                    }
+                    return true;
+                });
         }
         ++frameId;
         if (sent) {
             ++frameCounter;
             lastVideoSentMs = nowMs;
         }
-        if (encoder.LastWasIdr()) {
+        if (encoderPtr->LastWasIdr()) {
             ++idrCount;
             lastIdrSentMs = nowMs;
             stats_.idrKB.store(static_cast<uint32_t>(encoded.size() / 1024), std::memory_order_relaxed);
@@ -689,6 +802,7 @@ void HostController::Run(HostSettings settings, LogCallback rawLog) {
                 }
             }
             if (expired) {
+                SetConnectedIp("");
                 statusFresh.store(false);
                 stats_.lossPermille.store(0, std::memory_order_relaxed);
                 stats_.decodeQueue.store(0, std::memory_order_relaxed);
@@ -704,7 +818,7 @@ void HostController::Run(HostSettings settings, LogCallback rawLog) {
             stats_.sessionId.store(sessionId, std::memory_order_relaxed);
         }
         if (!haveSessionNow && loopNowMs - lastIdrSentMs >= kNoSessionKeyframeIntervalMs) {
-            encoder.RequestKeyframe();
+            requestEncoderKeyframe();
         }
 
         // A locked pen source that has gone silent for kPenSilenceTimeoutMs
@@ -719,14 +833,48 @@ void HostController::Run(HostSettings settings, LogCallback rawLog) {
         }
 
         const auto captureStart = std::chrono::steady_clock::now();
-        const bool gotFrame = capture.CaptureFrame();
+        const bool gotFrame = capturePtr->CaptureFrame();
         const auto captureEnd = std::chrono::steady_clock::now();
+
+        if (capturePtr->ConsumeTargetRectChanged()) {
+            virtualPen.SetTargetRect(capturePtr->GetDesktopLeft(), capturePtr->GetDesktopTop(),
+                                     capturePtr->GetWidth(), capturePtr->GetHeight());
+        }
+
+        if (capturePtr->NeedsReinit()) {
+            {
+                std::lock_guard<std::mutex> lock(encoderMutex);
+                encoderPtr.reset();
+            }
+            capturePtr.reset();
+            haveEncoderInput = false;
+
+            std::unique_ptr<ScreenCapture> nextCap(new ScreenCapture());
+            if (nextCap->Initialize()) {
+                auto nextEnc = createEncoder(*nextCap, qos.framerate(), qos.bitrateKbps());
+                if (nextEnc) {
+                    capturePtr = std::move(nextCap);
+                    {
+                        std::lock_guard<std::mutex> lock(encoderMutex);
+                        encoderPtr = std::move(nextEnc);
+                    }
+                    virtualPen.SetTargetRect(capturePtr->GetDesktopLeft(), capturePtr->GetDesktopTop(),
+                                             capturePtr->GetWidth(), capturePtr->GetHeight());
+                    Log(log, "[PC] Capture/encoder reinitialized: " +
+                                 std::to_string(capturePtr->GetWidth()) + "x" +
+                                 std::to_string(capturePtr->GetHeight()));
+                    continue;
+                }
+            }
+            Log(log, "[ERROR] Capture/encoder reinitialization failed - stopping host");
+            break;
+        }
 
         if (!gotFrame) ++idleCount;
 
         if (gotFrame && captureEnd - lastProcessedTime < skipThreshold) {
             ++skipCount;
-            capture.ReleaseFrame();
+            capturePtr->ReleaseFrame();
             continue;
         }
 
@@ -738,11 +886,11 @@ void HostController::Run(HostSettings settings, LogCallback rawLog) {
             // while we still hold this one, so releasing it before the encode
             // and the send loop (rather than after) takes that dead time off
             // the end-to-end path.
-            const bool copied = encoder.CopyInput(capture.GetFrameTexture());
-            capture.ReleaseFrame();
+            const bool copied = encoderPtr->CopyInput(capturePtr->GetFrameTexture());
+            capturePtr->ReleaseFrame();
             if (copied) haveEncoderInput = true;
 
-            auto encoded = copied ? encoder.Encode() : std::vector<uint8_t>();
+            auto encoded = copied ? encoderPtr->Encode() : std::vector<uint8_t>();
             const auto encodeEnd = std::chrono::steady_clock::now();
             sendEncodedFrame(encoded, SteadyMs());
             const auto sendEnd = std::chrono::steady_clock::now();
@@ -750,9 +898,9 @@ void HostController::Run(HostSettings settings, LogCallback rawLog) {
             captureMsTotal += std::chrono::duration<double, std::milli>(captureEnd - captureStart).count();
             encodeMsTotal += std::chrono::duration<double, std::milli>(encodeEnd - captureEnd).count();
             sendMsTotal += std::chrono::duration<double, std::milli>(sendEnd - encodeEnd).count();
-            submitMsTotal += encoder.LastSubmitMs();
-            readbackMsTotal += encoder.LastReadbackMs();
-            bitstreamBytesTotal += static_cast<double>(encoder.LastBitstreamBytes());
+            submitMsTotal += encoderPtr->LastSubmitMs();
+            readbackMsTotal += encoderPtr->LastReadbackMs();
+            bitstreamBytesTotal += static_cast<double>(encoderPtr->LastBitstreamBytes());
             ++timedFrameCount;
         } else if (haveEncoderInput && (SteadyMs() - lastVideoSentMs) >= kKeepaliveIntervalMs) {
             // Nothing on the desktop changed, so DXGI has no frame for us -
@@ -763,7 +911,7 @@ void HostController::Run(HostSettings settings, LogCallback rawLog) {
             // threw away the quality the P-frames had built up and made a
             // static screen visibly pulse once a second. A tablet that joins
             // mid-quiet gets its keyframe from the HELLO handler instead.
-            auto encoded = encoder.Encode();
+            auto encoded = encoderPtr->Encode();
             if (sendEncodedFrame(encoded, SteadyMs())) ++keepaliveCount;
         }
 
@@ -776,12 +924,16 @@ void HostController::Run(HostSettings settings, LogCallback rawLog) {
                 loss = latestStatus.lossPermille;
                 queue = latestStatus.decodeQueueLength;
             }
+            const int prevFps = qos.framerate();
+            const int prevBitrate = qos.bitrateKbps();
             const auto decision = qos.Evaluate(lastEncodeMsAvg, loss, queue);
             if (decision.changed) {
-                if (encoder.Reconfigure(decision.bitrateKbps, decision.framerate)) {
+                if (encoderPtr->Reconfigure(decision.bitrateKbps, decision.framerate)) {
                     frameInterval = std::chrono::microseconds(1000000 / std::max(1, decision.framerate));
                     skipThreshold = frameInterval * 85 / 100;
-                    qosDowngradeTotal.fetch_add(1);
+                    if (decision.framerate < prevFps || decision.bitrateKbps < prevBitrate) {
+                        qosDowngradeTotal.fetch_add(1);
+                    }
                     stats_.qosFps.store(static_cast<uint32_t>(decision.framerate), std::memory_order_relaxed);
                     stats_.qosBitrateKbps.store(static_cast<uint32_t>(decision.bitrateKbps), std::memory_order_relaxed);
                     std::ostringstream qosLog;
@@ -878,6 +1030,7 @@ void HostController::Run(HostSettings settings, LogCallback rawLog) {
     control.Stop();
     virtualPen.ReleaseIfDown();
     virtualPen.ReleaseStaleTouch(0);
+    SetConnectedIp("");
     Log(log, "[PC] Streaming stopped");
     running_ = false;
 }

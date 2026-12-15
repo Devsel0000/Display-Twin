@@ -84,7 +84,11 @@ public:
     // frame from any thread; stale (all-zero) before the first stats tick.
     const HostStats& GetStats() const { return stats_; }
 
+    // Thread-safe snapshot of the currently connected tablet IP (empty if no session).
+    std::string GetConnectedIp() const;
+
 private:
+    void SetConnectedIp(const std::string& ip);
     void Run(HostSettings settings, LogCallback log);
     std::atomic_bool running_{false};
     std::thread worker_;
@@ -93,6 +97,9 @@ private:
     std::string pendingTabletIp_;
     bool hasPendingTabletIp_ = false;
     bool pendingPenReset_ = false;
+
+    mutable std::mutex connectedIpMutex_;
+    std::string connectedIp_;
 
     HostStats stats_;
 };

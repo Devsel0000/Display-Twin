@@ -118,7 +118,8 @@ bool NvencEncoder::ConfigureEncoder() {
     // Plain CBR plus NV_ENC_TUNING_INFO_LOW_LATENCY (already set above) gives
     // the low-latency behavior we want.
     encodeConfig_.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
-    const uint32_t bitrateBps = static_cast<uint32_t>(bitrateKbps_) * 1000u;
+    const uint64_t safeKbps = static_cast<uint64_t>(std::min(std::max(bitrateKbps_, 100), 100000));
+    const uint32_t bitrateBps = static_cast<uint32_t>(safeKbps * 1000ull);
     encodeConfig_.rcParams.averageBitRate = bitrateBps;
     encodeConfig_.rcParams.maxBitRate = bitrateBps;
     encodeConfig_.rcParams.vbvBufferSize = bitrateBps / static_cast<uint32_t>(std::max(1, framerate_));
@@ -225,11 +226,11 @@ bool NvencEncoder::CopyInput(ID3D11Texture2D* texture) {
 bool NvencEncoder::Reconfigure(int bitrateKbps, int framerate) {
     if (!session_ || !initParams_.encodeConfig) return false;
 
-    const int newBitrate = bitrateKbps > 0 ? bitrateKbps : bitrateKbps_;
-    const int newFramerate = framerate > 0 ? framerate : framerate_;
+    const int newBitrate = std::min(std::max(bitrateKbps > 0 ? bitrateKbps : bitrateKbps_, 100), 100000);
+    const int newFramerate = std::min(std::max(framerate > 0 ? framerate : framerate_, 1), 240);
     if (newBitrate == bitrateKbps_ && newFramerate == framerate_) return true;
 
-    const uint32_t bitrateBps = static_cast<uint32_t>(newBitrate) * 1000u;
+    const uint32_t bitrateBps = static_cast<uint32_t>(static_cast<uint64_t>(newBitrate) * 1000ull);
     encodeConfig_.rcParams.averageBitRate = bitrateBps;
     encodeConfig_.rcParams.maxBitRate = bitrateBps;
     encodeConfig_.rcParams.vbvBufferSize = bitrateBps / static_cast<uint32_t>(std::max(1, newFramerate));
@@ -258,6 +259,8 @@ bool NvencEncoder::Reconfigure(int bitrateKbps, int framerate) {
 
 std::vector<uint8_t> NvencEncoder::Encode() {
     std::vector<uint8_t> output;
+    lastWasIdr_ = false;
+    lastBitstreamBytes_ = 0;
     if (!session_ || !registeredInput_ || !bitstreamBuffer_) {
         return output;
     }
@@ -283,8 +286,8 @@ std::vector<uint8_t> NvencEncoder::Encode() {
     // immediately has something decodable) and whenever the tablet asks for
     // one via PLI. There is no periodic IDR (idrPeriod is infinite).
     const bool pliRequested = forceIdr_.exchange(false);
-    lastWasIdr_ = pliRequested || picture.frameIdx < 5;
-    if (lastWasIdr_) {
+    const bool wantIdr = pliRequested || picture.frameIdx < 5;
+    if (wantIdr) {
         picture.encodePicFlags = NV_ENC_PIC_FLAG_FORCEIDR | NV_ENC_PIC_FLAG_OUTPUT_SPSPPS;
     }
 

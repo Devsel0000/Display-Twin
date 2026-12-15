@@ -18,3 +18,15 @@ local.properties
 .kotlin/
 *.log
 hs_err_pid*.log
+
+# Gradle home used by local builds
+.gradle_user/
+
+# Local-only material: slides, drafts, personal notes, dev-machine setup,
+# design mockups, and the archived pre-merge folder state
+Display Twin 발표*
+기술명세서.txt
+우려사항.txt
+design/
+SETUP.md
+archive/

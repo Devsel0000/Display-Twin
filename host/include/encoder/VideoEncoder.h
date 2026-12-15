@@ -32,4 +32,5 @@ public:
     virtual double LastSubmitMs() const = 0;
     virtual double LastReadbackMs() const = 0;
     virtual size_t LastBitstreamBytes() const = 0;
+    virtual int MaxBitrateKbps() const { return 100000; }
 };

@@ -77,6 +77,12 @@ class InkOverlayView(context: Context, attrs: AttributeSet?) :
         strokeJoin = Paint.Join.ROUND
     }
 
+    /** Preview ink colour. Black vanishes over a dark PC screen, so it is the user's pick. */
+    fun setInkColor(color: Int) {
+        paint.color = color
+        scheduleRedraw()
+    }
+
     private val redrawHandler = Handler(Looper.getMainLooper())
     private var redrawScheduled = false
     private val redrawRunnable = Runnable {
@@ -202,6 +208,8 @@ class InkOverlayView(context: Context, attrs: AttributeSet?) :
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         surfaceReady = false
+        redrawHandler.removeCallbacks(redrawRunnable)
+        redrawScheduled = false
     }
 
     companion object {

@@ -43,6 +43,7 @@ public:
     double LastSubmitMs() const override { return lastSubmitMs_; }
     double LastReadbackMs() const override { return lastReadbackMs_; }
     size_t LastBitstreamBytes() const override { return lastBitstreamBytes_; }
+    int MaxBitrateKbps() const override { return kMaxBitrateKbps; }
 
     // Used by the protocol tests to check the 720p cap.
     int OutputWidth() const { return width_; }
@@ -68,7 +69,7 @@ private:
     double lastSubmitMs_ = 0.0;
     double lastReadbackMs_ = 0.0;
     size_t lastBitstreamBytes_ = 0;
-    int64_t frameIndex_ = 0;
+    int64_t sampleTimeHns_ = 0;
     bool mfStarted_ = false;
     bool haveFrame_ = false;
 
@@ -77,8 +78,9 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Texture2D> staging_;
     Microsoft::WRL::ComPtr<IMFTransform> transform_;
     Microsoft::WRL::ComPtr<ICodecAPI> codecApi_;
+    Microsoft::WRL::ComPtr<IMFMediaBuffer> outputBuffer_;
+    Microsoft::WRL::ComPtr<IMFSample> outputSample_;
 
     std::vector<uint8_t> nv12_;         // Y plane then interleaved UV.
-    std::vector<uint8_t> scaledRgb_;    // Scratch: downscaled BGR, 3 bytes per pixel.
     std::vector<uint8_t> sequenceHeader_;  // SPS/PPS, prepended to every keyframe.
 };

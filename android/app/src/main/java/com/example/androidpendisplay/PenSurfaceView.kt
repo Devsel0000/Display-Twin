@@ -1,4 +1,4 @@
-package com.example.androidpendisplay
+﻿package com.example.androidpendisplay
 
 import android.content.Context
 import android.util.AttributeSet
@@ -19,6 +19,14 @@ class PenSurfaceView(context: Context, attrs: AttributeSet?) : SurfaceView(conte
     private var lastY = 0.5f
     /** Wired to ControlChannel.sendTouch by MainActivity. */
     var touchSink: ((List<Triple<Int, Float, Float>>) -> Unit)? = null
+        set(value) {
+            field = value
+            if (value == null) {
+                clearTouchState()
+            }
+        }
+    /** When true, stylus strokes are flagged as eraser even if using the pen tip. */
+    var isEraserMode: Boolean = false
     private var touchPending = false
     private var touchSwallow = false
     private var touchStartX = 0f
@@ -96,6 +104,7 @@ class PenSurfaceView(context: Context, attrs: AttributeSet?) : SurfaceView(conte
      * held finger (long-press) isn't taken for a lost one.
      */
     private fun handleTouch(event: MotionEvent) {
+        if (width <= 0 || height <= 0) return
         val ending = event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL
         val lifted = if (event.actionMasked == MotionEvent.ACTION_POINTER_UP) event.actionIndex else -1
         var contacts: List<Triple<Int, Float, Float>> = emptyList()
@@ -157,6 +166,19 @@ class PenSurfaceView(context: Context, attrs: AttributeSet?) : SurfaceView(conte
         }
     }
 
+    private fun clearTouchState() {
+        touchPending = false
+        touchSwallow = false
+        removeCallbacks(flushPending)
+        removeCallbacks(touchHeartbeat)
+        lastContacts = emptyList()
+    }
+
+    override fun onDetachedFromWindow() {
+        clearTouchState()
+        super.onDetachedFromWindow()
+    }
+
     private fun emitTouch(contacts: List<Triple<Int, Float, Float>>) {
         // Muted fingers (palm next to the pen) would otherwise send an empty
         // set on every MOVE; the PC already knows nothing is down.
@@ -164,12 +186,16 @@ class PenSurfaceView(context: Context, attrs: AttributeSet?) : SurfaceView(conte
         lastContacts = contacts
         touchSink?.invoke(contacts)
         removeCallbacks(touchHeartbeat)
-        if (contacts.isNotEmpty()) postDelayed(touchHeartbeat, TOUCH_HEARTBEAT_MS)
+        if (contacts.isNotEmpty() && touchSink != null && isAttachedToWindow) {
+            postDelayed(touchHeartbeat, TOUCH_HEARTBEAT_MS)
+        }
     }
 
     private val touchHeartbeat = object : Runnable {
         override fun run() {
-            touchSink?.invoke(lastContacts)
+            val sink = touchSink
+            if (sink == null || lastContacts.isEmpty() || !isAttachedToWindow) return
+            sink.invoke(lastContacts)
             postDelayed(this, TOUCH_HEARTBEAT_MS)
         }
     }
@@ -284,9 +310,11 @@ class PenSurfaceView(context: Context, attrs: AttributeSet?) : SurfaceView(conte
         // compass direction the pen leans toward. Decompose them into
         // (tiltX, tiltY) angles so the PC-side stylus tilt isn't fed the raw
         // orientation value.
-        val clampedPressure = pressure.coerceIn(0f, 1f)
-        val tiltX = tilt * sin(orientation)
-        val tiltY = -tilt * cos(orientation)
+        val clampedPressure = if (pressure.isFinite()) pressure.coerceIn(0f, 1f) else 0f
+        val safeTilt = if (tilt.isFinite()) tilt else 0f
+        val safeOrientation = if (orientation.isFinite()) orientation else 0f
+        val tiltX = safeTilt * sin(safeOrientation)
+        val tiltY = -safeTilt * cos(safeOrientation)
 
         // Draw locally immediately - see InkOverlayView. Skipped for
         // CANCEL (handled by onPenCancel) and for points outside the video
@@ -309,7 +337,7 @@ class PenSurfaceView(context: Context, attrs: AttributeSet?) : SurfaceView(conte
             stylus = true,
             // The eraser end of a pen (or an eraser button) reports its own
             // tool type; the PC turns this flag into Windows Ink's eraser.
-            eraser = toolType == MotionEvent.TOOL_TYPE_ERASER,
+            eraser = isEraserMode || toolType == MotionEvent.TOOL_TYPE_ERASER,
             palmRejected = palmRejected,
             upHasLastMove = upHasLastMove,
             timestampMs = timestampMs

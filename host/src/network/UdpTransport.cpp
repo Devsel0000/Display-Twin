@@ -47,6 +47,7 @@ UdpSender::~UdpSender() {
 bool UdpSender::IsValid() const { return sock_ != INVALID_SOCKET; }
 
 bool UdpSender::SetDestination(const std::string& ip) {
+	if (port_ <= 0 || port_ > 65535) return false;
 	sockaddr_in newAddr{};
 	newAddr.sin_family = AF_INET;
 	newAddr.sin_port = htons(static_cast<u_short>(port_));
@@ -198,9 +199,7 @@ void UdpReceiver::EnableSourceLock(bool enable) {
 }
 
 void UdpReceiver::ResetSourceLock() {
-	// Clear the address before the flag: the receive thread only writes
-	// lockedSource_ after it sees the flag down, so this order can't wipe a
-	// source it just locked onto.
+	std::lock_guard<std::mutex> lock(sourceLockMutex_);
 	std::memset(&lockedSource_, 0, sizeof(lockedSource_));
 	sourceLocked_ = false;
 }
@@ -251,6 +250,7 @@ void UdpReceiver::RunLoop() {
 			(sockaddr*)&sender, &senderLen);
 		if (len > 0 && running_ && callback_) {
 			if (sourceLockEnabled_) {
+				std::lock_guard<std::mutex> lock(sourceLockMutex_);
 				if (!sourceLocked_) {
 					lockedSource_ = sender;
 					sourceLocked_ = true;

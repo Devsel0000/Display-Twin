@@ -40,6 +40,18 @@ constexpr uint8_t kControlPenAck = 0x40;
 // is down, so a lost datagram is harmless; the PC derives DOWN/UP by diffing.
 constexpr uint8_t kControlTouch = 0x50;
 
+// Tablet -> PC hotkey injection. Payload: modifiers(1), vkCode(1), action(1: 0=Tap, 1=Down, 2=Up)
+// Modifiers: bit0=Ctrl, bit1=Shift, bit2=Alt, bit3=Win
+constexpr uint8_t kControlHotkey = 0x60;
+constexpr uint8_t kHotkeyModCtrl  = 1u << 0;
+constexpr uint8_t kHotkeyModShift = 1u << 1;
+constexpr uint8_t kHotkeyModAlt   = 1u << 2;
+constexpr uint8_t kHotkeyModWin   = 1u << 3;
+
+constexpr uint8_t kHotkeyActionTap  = 0x00;
+constexpr uint8_t kHotkeyActionDown = 0x01;
+constexpr uint8_t kHotkeyActionUp   = 0x02;
+
 // Tablet -> PC decoder/network report, sent once a second. Drives QoS.
 constexpr uint16_t kStatusPayloadSize = 12;
 struct ClientStatus {

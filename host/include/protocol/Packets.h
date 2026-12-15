@@ -50,7 +50,7 @@ struct PenInputPacket {
 // RFC 1982 style rollover-safe comparison, shared by the video FrameID and
 // pen Sequence checks.
 inline bool IsSequenceNewer(uint16_t a, uint16_t b) {
-    return static_cast<uint16_t>(a - b) < 0x8000;
+    return a != b && static_cast<uint16_t>(a - b) < 0x8000;
 }
 
 inline void WriteU16BE(uint8_t* dst, uint16_t value) {
@@ -146,30 +146,52 @@ inline void WriteVideoHeader(uint8_t* packet, uint32_t sessionId, uint16_t frame
     WriteU16BE(packet + 17, payloadLength);
 }
 
-inline std::vector<std::vector<uint8_t>> BuildVideoPackets(
+template <typename Callback>
+inline void ForEachVideoPacket(
     uint32_t sessionId,
     uint16_t frameId,
     uint32_t timestampMs,
-    const std::vector<uint8_t>& encodedFrame) {
+    const std::vector<uint8_t>& encodedFrame,
+    std::vector<uint8_t>& scratch,
+    Callback&& emit) {
     const size_t fragmentCount = encodedFrame.empty() ? 0 : VideoFragmentCountFor(encodedFrame.size());
     if (fragmentCount == 0 || fragmentCount > 0xFFFFu) {
-        return {};
+        return;
     }
 
-    std::vector<std::vector<uint8_t>> packets;
-    packets.reserve(fragmentCount);
+    scratch.resize(kVideoHeaderSize + kVideoFragmentPayload);
     for (size_t index = 0; index < fragmentCount; ++index) {
         const size_t offset = index * kVideoFragmentPayload;
         const size_t payloadLength = std::min(
             static_cast<size_t>(kVideoFragmentPayload), encodedFrame.size() - offset);
 
-        std::vector<uint8_t> packet(kVideoHeaderSize + payloadLength);
-        WriteVideoHeader(packet.data(), sessionId, frameId, timestampMs,
+        WriteVideoHeader(scratch.data(), sessionId, frameId, timestampMs,
                          static_cast<uint16_t>(index), static_cast<uint16_t>(fragmentCount),
                          static_cast<uint16_t>(payloadLength));
-        std::copy_n(encodedFrame.data() + offset, payloadLength, packet.data() + kVideoHeaderSize);
-        packets.push_back(std::move(packet));
+        std::copy_n(encodedFrame.data() + offset, payloadLength, scratch.data() + kVideoHeaderSize);
+        if (!emit(scratch.data(), kVideoHeaderSize + payloadLength)) {
+            return;
+        }
     }
+}
+
+inline std::vector<std::vector<uint8_t>> BuildVideoPackets(
+    uint32_t sessionId,
+    uint16_t frameId,
+    uint32_t timestampMs,
+    const std::vector<uint8_t>& encodedFrame) {
+    std::vector<std::vector<uint8_t>> packets;
+    const size_t fragmentCount = encodedFrame.empty() ? 0 : VideoFragmentCountFor(encodedFrame.size());
+    if (fragmentCount == 0 || fragmentCount > 0xFFFFu) {
+        return packets;
+    }
+    packets.reserve(fragmentCount);
+    std::vector<uint8_t> scratch;
+    ForEachVideoPacket(sessionId, frameId, timestampMs, encodedFrame, scratch,
+        [&](const uint8_t* data, size_t len) {
+            packets.emplace_back(data, data + len);
+            return true;
+        });
     return packets;
 }
 
@@ -177,35 +199,58 @@ inline std::vector<std::vector<uint8_t>> BuildVideoPackets(
 // fragments. Costs one extra datagram per kFecGroupSize fragments (~12.5%
 // for a large frame) and lets the receiver rebuild any single lost fragment
 // within a group without a round trip.
-inline std::vector<std::vector<uint8_t>> BuildFecPackets(
+template <typename Callback>
+inline void ForEachFecPacket(
     uint32_t sessionId,
     uint16_t frameId,
     uint32_t timestampMs,
-    const std::vector<uint8_t>& encodedFrame) {
+    const std::vector<uint8_t>& encodedFrame,
+    std::vector<uint8_t>& scratch,
+    Callback&& emit) {
     const uint16_t fragmentCount = encodedFrame.empty() ? 0 : VideoFragmentCountFor(encodedFrame.size());
     const uint16_t groups = FecGroupCount(fragmentCount);
-    if (groups == 0) return {};
+    if (groups == 0) return;
 
-    std::vector<std::vector<uint8_t>> packets;
-    packets.reserve(groups);
+    scratch.resize(kVideoHeaderSize + kVideoFragmentPayload);
     for (uint16_t group = 0; group < groups; ++group) {
         uint16_t begin = 0, end = 0;
         FecGroupRange(fragmentCount, group, begin, end);
         if (end - begin < 2) continue;
 
-        std::vector<uint8_t> packet(kVideoHeaderSize + kVideoFragmentPayload, 0);
-        WriteVideoHeader(packet.data(), sessionId, frameId, timestampMs,
+        WriteVideoHeader(scratch.data(), sessionId, frameId, timestampMs,
                          static_cast<uint16_t>(fragmentCount + group), fragmentCount,
                          kVideoFragmentPayload);
-        uint8_t* parity = packet.data() + kVideoHeaderSize;
+        uint8_t* parity = scratch.data() + kVideoHeaderSize;
+        std::fill_n(parity, kVideoFragmentPayload, 0);
         for (uint16_t index = begin; index < end; ++index) {
             const uint8_t* fragment = encodedFrame.data() + static_cast<size_t>(index) * kVideoFragmentPayload;
             for (uint16_t byte = 0; byte < kVideoFragmentPayload; ++byte) {
                 parity[byte] ^= fragment[byte];
             }
         }
-        packets.push_back(std::move(packet));
+        if (!emit(scratch.data(), kVideoHeaderSize + kVideoFragmentPayload)) {
+            return;
+        }
     }
+}
+
+inline std::vector<std::vector<uint8_t>> BuildFecPackets(
+    uint32_t sessionId,
+    uint16_t frameId,
+    uint32_t timestampMs,
+    const std::vector<uint8_t>& encodedFrame) {
+    std::vector<std::vector<uint8_t>> packets;
+    const uint16_t fragmentCount = encodedFrame.empty() ? 0 : VideoFragmentCountFor(encodedFrame.size());
+    const uint16_t groups = FecGroupCount(fragmentCount);
+    if (groups == 0) return packets;
+
+    packets.reserve(groups);
+    std::vector<uint8_t> scratch;
+    ForEachFecPacket(sessionId, frameId, timestampMs, encodedFrame, scratch,
+        [&](const uint8_t* data, size_t len) {
+            packets.emplace_back(data, data + len);
+            return true;
+        });
     return packets;
 }
 

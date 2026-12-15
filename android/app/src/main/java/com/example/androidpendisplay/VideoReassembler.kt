@@ -40,21 +40,19 @@ class VideoReassembler(
         var received = 0
     }
 
+    private val lock = Any()
     private val pending = ConcurrentHashMap<Int, Pending>()
     @Volatile private var lastFrameId = -1
     private var datagramCount = 0L
     @Volatile private var completedFrameCount = 0L
     private var discardedFrameCount = 0L
 
-    // Per-window counters, drained by consumeStats() once a second. Written
-    // on the receive thread, drained from the control channel thread, so
-    // volatile: a torn 64-bit read would produce a nonsense loss figure and
-    // QoS acts on that figure.
-    @Volatile private var windowExpectedFragments = 0L
-    @Volatile private var windowReceivedFragments = 0L
-    @Volatile private var windowCompletedFrames = 0
-    @Volatile private var windowDroppedFrames = 0
-    @Volatile private var totalRecovered = 0L
+    // Per-window counters, drained by consumeStats() once a second.
+    private var windowExpectedFragments = 0L
+    private var windowReceivedFragments = 0L
+    private var windowCompletedFrames = 0
+    private var windowDroppedFrames = 0
+    private var totalRecovered = 0L
 
     private val tag = "VideoReassembler"
 
@@ -66,77 +64,86 @@ class VideoReassembler(
     )
 
     fun accept(data: ByteArray, length: Int) {
-        datagramCount++
-        if (length < HEADER_SIZE || length > data.size) return
-        val b = ByteBuffer.wrap(data, 0, length).order(ByteOrder.BIG_ENDIAN)
-        if ((b.short.toInt() and 0xffff) != MAGIC || b.get().toInt() != VERSION) return
-        val sessionId = b.int
-        val frameId = b.short.toInt() and 0xffff
-        val timestamp = b.int.toLong() and 0xffffffffL
-        val fragmentIndex = b.short.toInt() and 0xffff
-        val fragmentCount = b.short.toInt() and 0xffff
-        val payloadLength = b.short.toInt() and 0xffff
+        var readyData: ByteArray? = null
+        var readyTimestamp = 0L
+        var readyFrameId = 0
+        var lost = false
 
-        // A PC that hasn't assigned us a session yet sends 0; once it has,
-        // anything else on this port is somebody else's stream.
-        val expected = expectedSessionId()
-        if (expected != 0 && sessionId != 0 && sessionId != expected) return
+        synchronized(lock) {
+            datagramCount++
+            if (length < HEADER_SIZE || length > data.size) return
+            val b = ByteBuffer.wrap(data, 0, length).order(ByteOrder.BIG_ENDIAN)
+            if ((b.short.toInt() and 0xffff) != MAGIC || b.get().toInt() != VERSION) return
+            val sessionId = b.int
+            val frameId = b.short.toInt() and 0xffff
+            val timestamp = b.int.toLong() and 0xffffffffL
+            val fragmentIndex = b.short.toInt() and 0xffff
+            val fragmentCount = b.short.toInt() and 0xffff
+            val payloadLength = b.short.toInt() and 0xffff
 
-        if (fragmentCount == 0 || payloadLength > MAX_FRAGMENT_PAYLOAD ||
-            payloadLength != length - HEADER_SIZE) return
-        val isParity = fragmentIndex >= fragmentCount
-        if (isParity && (payloadLength != MAX_FRAGMENT_PAYLOAD ||
-                    fragmentIndex - fragmentCount >= fecGroupCount(fragmentCount))) return
-        // Strictly newer than the last completed frame. isNewer(a, a) is
-        // true, so an equality check is needed on top of it: the PC sends a
-        // frame's FEC parity *after* its data, and without this the parity
-        // for a frame that just completed recreated it as an empty pending
-        // frame. That ghost timed out 80ms later, fired a PLI, and did so
-        // for every multi-fragment frame - an IDR storm, plus a reported
-        // 50% "loss" that drove QoS to its floor.
-        if (lastFrameId >= 0 && (frameId == lastFrameId || !isNewer(frameId, lastFrameId))) return
+            // A PC that hasn't assigned us a session yet sends 0; once it has,
+            // anything else on this port is somebody else's stream.
+            val expected = expectedSessionId()
+            if (expected != 0 && sessionId != 0 && sessionId != expected) return
 
-        val payload = data.copyOfRange(HEADER_SIZE, length)
+            if (fragmentCount == 0 || payloadLength > MAX_FRAGMENT_PAYLOAD ||
+                payloadLength != length - HEADER_SIZE) return
+            val isParity = fragmentIndex >= fragmentCount
+            if (isParity && (payloadLength != MAX_FRAGMENT_PAYLOAD ||
+                        fragmentIndex - fragmentCount >= fecGroupCount(fragmentCount))) return
+            // Strictly newer than the last completed frame.
+            if (lastFrameId >= 0 && (frameId == lastFrameId || !isNewer(frameId, lastFrameId))) return
 
-        // Single-fragment frames are the common case with a small P-frame:
-        // nothing to reassemble, nothing to protect.
-        if (fragmentCount == 1 && !isParity) {
-            windowExpectedFragments++
-            windowReceivedFragments++
-            complete(frameId, payload, timestamp)
-            cleanup()
-            return
-        }
+            val payload = data.copyOfRange(HEADER_SIZE, length)
 
-        val now = System.currentTimeMillis()
-        var isNewFrame = false
-        val frame = pending.computeIfAbsent(frameId) {
-            isNewFrame = true
-            Pending(timestamp, fragmentCount, now)
-        }
-        if (isNewFrame) windowExpectedFragments += fragmentCount
-        if (frame.fragmentCount != fragmentCount) return  // Mismatched view of the frame.
+            // Single-fragment frames are the common case with a small P-frame:
+            // nothing to reassemble, nothing to protect.
+            if (fragmentCount == 1 && !isParity) {
+                windowExpectedFragments++
+                windowReceivedFragments++
+                recordComplete(frameId)
+                readyData = payload
+                readyTimestamp = timestamp
+                readyFrameId = frameId
+                lost = cleanupLocked() > 0
+            } else {
+                val now = System.currentTimeMillis()
+                var isNewFrame = false
+                val frame = pending.computeIfAbsent(frameId) {
+                    isNewFrame = true
+                    Pending(timestamp, fragmentCount, now)
+                }
+                if (isNewFrame) windowExpectedFragments += fragmentCount
+                if (frame.fragmentCount != fragmentCount) return  // Mismatched view of the frame.
 
-        if (isParity) {
-            val group = fragmentIndex - fragmentCount
-            if (group < frame.parity.size && frame.parity[group] == null) {
-                frame.parity[group] = payload
-                tryRecover(frame, group)
+                if (isParity) {
+                    val group = fragmentIndex - fragmentCount
+                    if (group < frame.parity.size && frame.parity[group] == null) {
+                        frame.parity[group] = payload
+                        tryRecover(frame, group)
+                    }
+                } else if (frame.fragments[fragmentIndex] == null) {
+                    frame.fragments[fragmentIndex] = payload
+                    frame.received++
+                    windowReceivedFragments++
+                    // A late data fragment can complete a group whose parity is
+                    // already here, so re-check that group too.
+                    tryRecover(frame, fragmentIndex / FEC_GROUP_SIZE)
+                }
+
+                if (frame.received == frame.fragmentCount) {
+                    pending.remove(frameId)
+                    recordComplete(frameId)
+                    readyData = assemble(frame)
+                    readyTimestamp = frame.timestampMs
+                    readyFrameId = frameId
+                }
+                lost = cleanupLocked() > 0
             }
-        } else if (frame.fragments[fragmentIndex] == null) {
-            frame.fragments[fragmentIndex] = payload
-            frame.received++
-            windowReceivedFragments++
-            // A late data fragment can complete a group whose parity is
-            // already here, so re-check that group too.
-            tryRecover(frame, fragmentIndex / FEC_GROUP_SIZE)
         }
 
-        if (frame.received == frame.fragmentCount) {
-            pending.remove(frameId)
-            complete(frameId, assemble(frame), frame.timestampMs)
-        }
-        cleanup()
+        readyData?.let { onFrame(it, readyTimestamp, readyFrameId) }
+        if (lost) onFrameLost()
     }
 
     /**
@@ -186,14 +193,13 @@ class VideoReassembler(
         return assembled
     }
 
-    private fun complete(frameId: Int, data: ByteArray, timestampMs: Long) {
+    private fun recordComplete(frameId: Int) {
         lastFrameId = frameId
         completedFrameCount++
         windowCompletedFrames++
-        onFrame(data, timestampMs, frameId)
     }
 
-    private fun cleanup() {
+    private fun cleanupLocked(): Int {
         val now = System.currentTimeMillis()
         var discarded = 0
         pending.entries.removeIf { (_, frame) ->
@@ -209,12 +215,12 @@ class VideoReassembler(
             // is now decoding against something we never had. Ask for a
             // keyframe rather than showing a spreading smear.
             Log.w(tag, "Discarded $discarded incomplete frame(s) - requesting keyframe")
-            onFrameLost()
         }
+        return discarded
     }
 
     /** Drains the one-second window the control channel reports to the PC. */
-    fun consumeStats(): Stats {
+    fun consumeStats(): Stats = synchronized(lock) {
         val expected = windowExpectedFragments
         val received = windowReceivedFragments
         val lossPermille = if (expected > 0) {
@@ -233,14 +239,15 @@ class VideoReassembler(
         return stats
     }
 
-    fun stats(): String =
+    fun stats(): String = synchronized(lock) {
         "UDP=$datagramCount complete=$completedFrameCount dropped=$discardedFrameCount " +
             "fec=$totalRecovered last=$lastFrameId pending=${pending.size}"
+    }
 
     /** Completed frames so far; the UI diffs this to show a live frame rate. */
     fun completedFrames(): Long = completedFrameCount
 
-    fun reset() {
+    fun reset() = synchronized(lock) {
         pending.clear()
         lastFrameId = -1
     }

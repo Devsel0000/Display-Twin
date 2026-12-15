@@ -109,6 +109,7 @@ private:
     bool winsockStarted_ = false;
 
     bool sourceLockEnabled_ = false;
+    mutable std::mutex sourceLockMutex_;
     std::atomic_bool sourceLocked_{ false };
     sockaddr_in lockedSource_{};
     std::atomic<ULONGLONG> lastPacketTick_{ 0 };

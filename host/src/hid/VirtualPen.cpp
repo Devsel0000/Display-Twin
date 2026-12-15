@@ -4,6 +4,7 @@
 #endif
 #include "hid/VirtualPen.h"
 #include <winuser.h>   // CreateSyntheticPointerDevice
+#include <algorithm>
 #include <cmath>
 
 VirtualPen::VirtualPen() {
@@ -72,10 +73,12 @@ void VirtualPen::InjectTouch(const TouchContact* contacts, int count) {
     };
 
     for (int i = 0; i < count; ++i) {
+        const long maxX = std::max(1, targetWidth_.load()) - 1;
+        const long maxY = std::max(1, targetHeight_.load()) - 1;
         const long x = targetLeft_.load() + static_cast<long>(
-            std::fmin(std::fmax(contacts[i].x, 0.0f), 1.0f) * (targetWidth_.load() - 1));
+            std::fmin(std::fmax(contacts[i].x, 0.0f), 1.0f) * maxX);
         const long y = targetTop_.load() + static_cast<long>(
-            std::fmin(std::fmax(contacts[i].y, 0.0f), 1.0f) * (targetHeight_.load() - 1));
+            std::fmin(std::fmax(contacts[i].y, 0.0f), 1.0f) * maxY);
         bool known = false;
         for (const ActiveTouch& a : touchActive_) known |= (a.id == contacts[i].id);
         frame.push_back(make(contacts[i].id, x, y,
@@ -112,16 +115,20 @@ void VirtualPen::ReleaseStaleTouch(uint32_t timeoutMs) {
 
 bool VirtualPen::ConsumePressureStats(uint32_t& count, uint32_t& minOut,
                                       uint32_t& maxOut, uint32_t& lastOut) {
-    count = pressureSamples_.exchange(0, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(penMutex_);
+    count = pressureSamples_;
+    pressureSamples_ = 0;
     if (count == 0) return false;
-    minOut = pressureMin_.load(std::memory_order_relaxed);
-    maxOut = pressureMax_.load(std::memory_order_relaxed);
-    lastOut = pressureLast_.load(std::memory_order_relaxed);
+    minOut = pressureMin_;
+    maxOut = pressureMax_;
+    lastOut = pressureLast_;
     return true;
 }
 
 void VirtualPen::ReleaseIfDown() {
-    if (!hDevice || !tipDown_) return;
+    if (!hDevice) return;
+    std::lock_guard<std::mutex> lock(penMutex_);
+    if (!tipDown_) return;
 
     POINTER_PEN_INFO penInfo = {};
     penInfo.pointerInfo.pointerType = PT_PEN;
@@ -138,6 +145,7 @@ void VirtualPen::ReleaseIfDown() {
 
 void VirtualPen::InjectInput(const PenInputPacket& packet) {
     if (!hDevice) return;
+    std::lock_guard<std::mutex> lock(penMutex_);
 
     // 1. Whether the tip is pressed (button bit 0).
     bool tipDown = (packet.buttons & 0x01) != 0;
@@ -149,12 +157,14 @@ void VirtualPen::InjectInput(const PenInputPacket& packet) {
     };
 
     // 2. Fill in the POINTER_PEN_INFO structure.
+    const long maxX = std::max(1, targetWidth_.load()) - 1;
+    const long maxY = std::max(1, targetHeight_.load()) - 1;
     POINTER_PEN_INFO penInfo = {};
     penInfo.pointerInfo.pointerType = PT_PEN;
     penInfo.pointerInfo.ptPixelLocation.x =
-        targetLeft_.load() + static_cast<long>(clamp01(packet.x) * (targetWidth_.load() - 1));
+        targetLeft_.load() + static_cast<long>(clamp01(packet.x) * maxX);
     penInfo.pointerInfo.ptPixelLocation.y =
-        targetTop_.load() + static_cast<long>(clamp01(packet.y) * (targetHeight_.load() - 1));
+        targetTop_.load() + static_cast<long>(clamp01(packet.y) * maxY);
     lastPixelX_ = penInfo.pointerInfo.ptPixelLocation.x;
     lastPixelY_ = penInfo.pointerInfo.ptPixelLocation.y;
 
@@ -171,7 +181,14 @@ void VirtualPen::InjectInput(const PenInputPacket& packet) {
         }
     }
     else {
-        penInfo.pointerInfo.pointerFlags = tipDown_ ? POINTER_FLAG_UP : (POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE);
+        if (tipDown_) {
+            penInfo.pointerInfo.pointerFlags = POINTER_FLAG_UP;
+            if (packet.action == kPenActionCancel) {
+                penInfo.pointerInfo.pointerFlags |= POINTER_FLAG_CANCELED;
+            }
+        } else {
+            penInfo.pointerInfo.pointerFlags = POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE;
+        }
     }
     tipDown_ = tipDown;
 
@@ -189,20 +206,15 @@ void VirtualPen::InjectInput(const PenInputPacket& packet) {
     }
     if (tipDown) {
         const uint32_t value = penInfo.pressure;
-        pressureLast_.store(value, std::memory_order_relaxed);
-        if (pressureSamples_.fetch_add(1, std::memory_order_relaxed) == 0) {
-            pressureMin_.store(value, std::memory_order_relaxed);
-            pressureMax_.store(value, std::memory_order_relaxed);
+        pressureLast_ = value;
+        if (pressureSamples_ == 0) {
+            pressureMin_ = value;
+            pressureMax_ = value;
         } else {
-            uint32_t prevMin = pressureMin_.load(std::memory_order_relaxed);
-            while (value < prevMin &&
-                   !pressureMin_.compare_exchange_weak(prevMin, value, std::memory_order_relaxed)) {
-            }
-            uint32_t prevMax = pressureMax_.load(std::memory_order_relaxed);
-            while (value > prevMax &&
-                   !pressureMax_.compare_exchange_weak(prevMax, value, std::memory_order_relaxed)) {
-            }
+            if (value < pressureMin_) pressureMin_ = value;
+            if (value > pressureMax_) pressureMax_ = value;
         }
+        ++pressureSamples_;
     }
 
     // 5. Tilt (radians -> degrees, -90~+90). radians * 180/pi - using 90

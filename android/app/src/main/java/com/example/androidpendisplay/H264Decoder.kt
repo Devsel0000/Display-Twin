@@ -26,6 +26,7 @@ class H264Decoder(
             return false
         }
 
+        var codec: MediaCodec? = null
         return try {
             val format = MediaFormat.createVideoFormat(
                 MediaFormat.MIMETYPE_VIDEO_AVC,
@@ -41,7 +42,7 @@ class H264Decoder(
                 setInteger(MediaFormat.KEY_OPERATING_RATE, 60)
             }
 
-            val codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
             val caps = codec.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
             if (caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)) {
                 format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
@@ -53,16 +54,17 @@ class H264Decoder(
 
             Log.d(TAG, "Using decoder: ${codec.name}")
 
-            mediaCodec = codec.apply {
-                configure(format, surface, null, 0)
-                start()
-                setVideoScalingMode(MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT)
-            }
+            codec.configure(format, surface, null, 0)
+            codec.start()
+            codec.setVideoScalingMode(MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT)
+            mediaCodec = codec
 
             Log.d(TAG, "Decoder initialized successfully")
             true
         } catch (e: Exception) {
             Log.e(TAG, "Init failed", e)
+            try { codec?.release() } catch (_: Exception) {}
+            mediaCodec = null
             false
         }
     }
@@ -96,19 +98,23 @@ class H264Decoder(
 
         try {
             // ✅ 입력 버퍼 처리 (타임아웃 10ms)
-            val inputIndex = codec.dequeueInputBuffer(10_000)
-            if (inputIndex >= 0) {
-                val inputBuffer = codec.getInputBuffer(inputIndex)
-                if (inputBuffer != null) {
-                    inputBuffer.clear()
-                    if (data.size > inputBuffer.remaining()) return false
-                    inputBuffer.put(data)
-                    codec.queueInputBuffer(inputIndex, 0, data.size, timestampUs, 0)
-                    inputCounter++
-                    if (inputCounter == 1L || inputCounter % 300L == 0L) {
-                        Log.d(TAG, "Queued AU #$inputCounter size=${data.size} ptsUs=$timestampUs")
-                    }
-                }
+            var inputIndex = codec.dequeueInputBuffer(10_000)
+            if (inputIndex < 0) {
+                drain(codec, 0)
+                inputIndex = codec.dequeueInputBuffer(10_000)
+            }
+            if (inputIndex < 0) {
+                Log.w(TAG, "No input buffer available; dropping frame to resync")
+                return false
+            }
+            val inputBuffer = codec.getInputBuffer(inputIndex) ?: return false
+            inputBuffer.clear()
+            if (data.size > inputBuffer.remaining()) return false
+            inputBuffer.put(data)
+            codec.queueInputBuffer(inputIndex, 0, data.size, timestampUs, 0)
+            inputCounter++
+            if (inputCounter == 1L || inputCounter % 300L == 0L) {
+                Log.d(TAG, "Queued AU #$inputCounter size=${data.size} ptsUs=$timestampUs")
             }
 
             drain(codec, OUTPUT_WAIT_US)
@@ -180,10 +186,10 @@ class H264Decoder(
          * spreads across the picture until the periodic keyframe.
          */
         fun isKeyframe(data: ByteArray): Boolean {
-            for (i in 0 until data.size - 4) {
+            for (i in 0 until data.size - 3) {
                 val startCode = (data[i].toInt() == 0 && data[i + 1].toInt() == 0 &&
                         ((data[i + 2].toInt() == 1) ||
-                                (data[i + 2].toInt() == 0 && data[i + 3].toInt() == 1)))
+                                (i + 3 < data.size && data[i + 2].toInt() == 0 && data[i + 3].toInt() == 1)))
                 if (!startCode) continue
                 val headerIndex = if (data[i + 2].toInt() == 1) i + 3 else i + 4
                 if (headerIndex >= data.size) continue

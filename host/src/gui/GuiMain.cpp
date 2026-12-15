@@ -16,6 +16,7 @@
 #include <cfloat>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -137,11 +138,11 @@ Theme MakeTheme(bool dark) {
         Theme t;
         t.pageBg = Rgb(8, 17, 29);           // #0D47A1 taken almost to black
         t.cardBg = Rgb(14, 27, 44);
-        t.cardBorder = Rgb(26, 47, 74);
+        t.cardBorder = Rgb(38, 64, 98);
         t.frameBg = Rgb(11, 22, 36);
         t.frameBgHover = Rgb(19, 36, 58);
-        t.text = Rgb(227, 242, 253);         // #E3F2FD
-        t.textMuted = Rgb(143, 170, 198);
+        t.text = Rgb(240, 248, 255);         // high contrast clear white-blue
+        t.textMuted = Rgb(176, 202, 228);    // clearly visible readable muted text
         t.accent = Rgb(144, 202, 249);       // #90CAF9 - the light blue carries on a dark ground
         t.accentText = Rgb(13, 71, 161);     // #0D47A1 on #90CAF9, ~5.5:1
         t.bannerBg = Rgb(13, 71, 161);       // #0D47A1
@@ -160,10 +161,11 @@ Theme MakeTheme(bool dark) {
     t.textMuted = Rgb(91, 120, 152);
     t.accent = Rgb(33, 150, 243);            // #2196F3
     t.accentText = Rgb(255, 255, 255);
-    t.bannerBg = Rgb(227, 242, 253);         // #E3F2FD
-    t.bannerBorder = Rgb(144, 202, 249);     // #90CAF9
-    t.bannerLabel = Rgb(13, 71, 161);        // #0D47A1
-    t.bannerValue = Rgb(13, 71, 161);        // #0D47A1
+    // The address plate is the same solid #0D47A1 block in both themes.
+    t.bannerBg = Rgb(13, 71, 161);           // #0D47A1
+    t.bannerBorder = Rgb(13, 71, 161);
+    t.bannerLabel = Rgb(144, 202, 249);      // #90CAF9
+    t.bannerValue = Rgb(227, 242, 253);      // #E3F2FD
     return t;
 }
 
@@ -229,6 +231,7 @@ struct AppState {
     bool wideLayout = false;
 
     char androidIp[64] = "";
+    bool autoAndroidIp = true;
     int videoPort = DISPLAY_TWIN_VIDEO_PORT;
     int inputPort = DISPLAY_TWIN_INPUT_PORT;
     int fps = kTargetFramerate;
@@ -236,6 +239,8 @@ struct AppState {
 
     std::string bannerLabel;   // Small caption line; empty when bannerValue is a single free-form message.
     std::string bannerValue;
+    std::string tetherAdapterName;  // Shown under the address, e.g. "Ethernet 2".
+    double copiedAt = -10.0;        // ImGui time of the last Copy, for the "Copied" flash.
 
     unsigned long tetherIfIndex = 0;
     bool tetherHasAdapter = false;
@@ -243,9 +248,15 @@ struct AppState {
 
     // PC addresses shown as QR codes for the tablet to scan (see DrawQrModal).
     std::string qrUsbIp, qrWifiIp;
+    int qrActiveTab = 0;  // 0: USB tethering, 1: Wi-Fi (single QR toggle to prevent wrong scan)
 
+    struct LogEntry {
+        ImGuiID id = 0;
+        std::string text;
+    };
     std::mutex logMutex;
-    std::vector<std::string> logLines;
+    std::vector<LogEntry> logLines;
+    ImGuiID nextLogId = 1;
 
     // Matches the fonts used in the Display Twin host-UI mockup
     // (display-twin-host-concepts.html): Manrope for everything, JetBrains
@@ -328,7 +339,7 @@ ImFont* AddEmbeddedFont(ImGuiIO& io, int resourceId, float sizePixels) {
 
 void AppendLog(AppState* state, const std::string& line) {
     std::lock_guard<std::mutex> lock(state->logMutex);
-    state->logLines.push_back(line);
+    state->logLines.push_back(AppState::LogEntry{ state->nextLogId++, line });
     // Keep the panel from growing without bound over a long session.
     if (state->logLines.size() > 1000) {
         state->logLines.erase(state->logLines.begin(), state->logLines.begin() + (state->logLines.size() - 1000));
@@ -392,9 +403,10 @@ void DetectNetwork(AppState* state, bool autoFill) {
     state->tetherIfIndex = best->ifIndex;
     state->tetherHasAdapter = true;
     state->tetherAutoMetric = best->usesAutomaticMetric;
+    state->tetherAdapterName = best->name;
 
     // The one value the user has to type by hand, called out big in the UI.
-    state->bannerLabel = "ON THE TABLET, SET PC IP TO";
+    state->bannerLabel = "On the tablet, enter this PC address";
     state->bannerValue = best->ipv4;
 }
 
@@ -415,8 +427,20 @@ void FixNetworkPriority(AppState* state) {
     }
 }
 
+void ClampSettings(AppState* state) {
+    if (state->videoPort < 1024) state->videoPort = 1024;
+    if (state->videoPort > 65535) state->videoPort = 65535;
+    if (state->inputPort < 1024) state->inputPort = 1024;
+    if (state->inputPort > 65535) state->inputPort = 65535;
+    if (state->fps < 1) state->fps = 1;
+    if (state->fps > 240) state->fps = 240;
+    if (state->bitrateKbps < 1000) state->bitrateKbps = 1000;
+    if (state->bitrateKbps > 100000) state->bitrateKbps = 100000;
+}
+
 void StartHost(AppState* state) {
     if (state->isRunning) return;
+    ClampSettings(state);
 
     HostSettings settings;
     settings.tabletIp = state->androidIp;
@@ -438,33 +462,31 @@ void StopHost(AppState* state) {
 }
 
 ImVec4 LogLineColor(const AppState* state, const std::string& line) {
-    if (line.rfind("[ERROR]", 0) == 0) return ImVec4(0.85f, 0.30f, 0.30f, 1.0f);
-    if (line.rfind("[WARN]", 0) == 0) return ImVec4(0.85f, 0.65f, 0.20f, 1.0f);
+    if (line.rfind("[ERROR]", 0) == 0) return ImVec4(0.98f, 0.40f, 0.40f, 1.0f);
+    if (line.rfind("[WARN]", 0) == 0) return ImVec4(0.98f, 0.75f, 0.25f, 1.0f);
     if (line.rfind("[Stats]", 0) == 0) return state->theme.textMuted;
-    if (line.rfind("[Net]", 0) == 0) return ImVec4(0.35f, 0.62f, 0.80f, 1.0f);
-    if (line.rfind("[Pen]", 0) == 0) return ImVec4(0.45f, 0.72f, 0.48f, 1.0f);
-    if (line.rfind("[Session]", 0) == 0) return ImVec4(0.35f, 0.72f, 0.75f, 1.0f);
-    if (line.rfind("[Discovery]", 0) == 0) return ImVec4(0.35f, 0.62f, 0.80f, 1.0f);
-    if (line.rfind("[QoS]", 0) == 0) return ImVec4(0.85f, 0.65f, 0.20f, 1.0f);
+    if (line.rfind("[Net]", 0) == 0) return ImVec4(0.45f, 0.75f, 0.98f, 1.0f);
+    if (line.rfind("[Pen]", 0) == 0) return ImVec4(0.50f, 0.85f, 0.55f, 1.0f);
+    if (line.rfind("[Session]", 0) == 0) return ImVec4(0.40f, 0.85f, 0.90f, 1.0f);
+    if (line.rfind("[Discovery]", 0) == 0) return ImVec4(0.45f, 0.75f, 0.98f, 1.0f);
+    if (line.rfind("[QoS]", 0) == 0) return ImVec4(0.98f, 0.75f, 0.25f, 1.0f);
     return state->theme.text;
 }
 
 // Value font for the Connection card's Android IP / Ports / Target rows -
 // a size bump over body text, but not as heavy/large as monoBoldFont (which
 // is bold and meant for the banner/stat tiles).
-constexpr float kValueFontSize = 18.0f;
+constexpr float kValueFontSize = 20.0f;
 
 // The rest of the type scale, in one place. Body text is what buttons,
 // labels and step titles use; everything else is sized relative to it.
-constexpr float kBodyFontSize = 17.0f;
-constexpr float kTitleFontSize = 26.0f;        // "Display Twin", top-left
-constexpr float kCaptionFontSize = 15.0f;      // banner caption, detection message
-constexpr float kBannerValueFontSize = 22.0f;  // the PC IP to type on the tablet
-constexpr float kMetricLabelFontSize = 14.0f;  // diagnostics labels above their values
-constexpr float kLogFontSize = 16.0f;          // dense and scrolled, so a notch under body
-constexpr float kBadgeFontSize = 13.0f;        // step number inside its circle
-constexpr float kBadgeDiameter = 22.0f;
-constexpr float kStartButtonHeight = 34.0f;
+constexpr float kBodyFontSize = 18.0f;
+constexpr float kTitleFontSize = 28.0f;        // "Display Twin", top-left
+constexpr float kCaptionFontSize = 16.0f;      // banner caption, detection message
+constexpr float kBannerValueFontSize = 44.0f;  // the PC IP to type on the tablet (shrinks to fit)
+constexpr float kMetricLabelFontSize = 15.0f;  // diagnostics labels above their values
+constexpr float kLogFontSize = 17.0f;          // readable mono log font
+constexpr float kStartButtonHeight = 38.0f;
 
 // Width just big enough for an EDITABLE field's current text at
 // kValueFontSize plus room for the frame padding and caret, so a
@@ -498,8 +520,8 @@ float DynTextWidth(const AppState* state, const char* text) {
 // below kWideExit. The gap between the two is hysteresis: a window resting
 // right on a single threshold would flip layouts every time a resize nudged
 // it by a pixel.
-constexpr float kWideEnter = 820.0f;
-constexpr float kWideExit = 780.0f;
+constexpr float kWideEnter = 860.0f;
+constexpr float kWideExit = 820.0f;
 
 const ImVec4 kStatusStreaming(0.30f, 0.72f, 0.42f, 1.0f);
 const ImVec4 kStatusWaiting(0.82f, 0.62f, 0.22f, 1.0f);
@@ -512,6 +534,28 @@ bool AccentButton(const AppState* state, const char* label, const ImVec2& size =
     const bool pressed = ImGui::Button(label, size);
     ImGui::PopStyleColor();
     return pressed;
+}
+
+// Secondary action: a 1.5px outline, no fill, so the one filled button on
+// screen (Start/Stop streaming) stays the obvious next step.
+bool OutlineButton(const char* label, const ImVec2& size, ImVec4 border, ImVec4 text, ImVec4 hover) {
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, hover);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, hover);
+    ImGui::PushStyleColor(ImGuiCol_Border, border);
+    ImGui::PushStyleColor(ImGuiCol_Text, text);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.5f);
+    const bool pressed = ImGui::Button(label, size);
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(5);
+    return pressed;
+}
+
+bool ThemedOutlineButton(const AppState* state, const char* label, const ImVec2& size = ImVec2(0, 0)) {
+    const Theme& t = state->theme;
+    // Light: #0D47A1 text reads better on the pale page than the #2196F3 border does.
+    const ImVec4 text = state->darkMode ? t.accent : Rgb(13, 71, 161);
+    return OutlineButton(label, size, t.accent, text, t.frameBgHover);
 }
 
 void ToggleTheme(AppState* state, HWND hwnd) {
@@ -529,17 +573,32 @@ void ThemeToggleAtRight(AppState* state, HWND hwnd, float rowStartX, float rowWi
     const float ipW = ImGui::CalcTextSize(ipLabel).x + pad;
     const float w = ImGui::CalcTextSize(label).x + pad;
     ImGui::SameLine(rowStartX + rowWidth - w - ImGui::GetStyle().ItemSpacing.x - ipW);
-    if (AccentButton(state, ipLabel)) state->showIps = !state->showIps;
+    if (ThemedOutlineButton(state, ipLabel)) state->showIps = !state->showIps;
     ImGui::SameLine();
-    if (AccentButton(state, label)) ToggleTheme(state, hwnd);
+    if (ThemedOutlineButton(state, label)) ToggleTheme(state, hwnd);
 }
 
+// The dot is drawn, not typed: Manrope has no U+25CF / U+25CB, and ImGui
+// showed them as '?'.
 void DrawStatus(AppState* state) {
+    const ImVec4 color = state->isRunning ? kStatusStreaming : kStatusWaiting;
+    const float r = 4.5f;
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const ImVec2 c(p.x + r + 1.0f, p.y + ImGui::GetFrameHeight() * 0.5f);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (state->isRunning) {
+        dl->AddCircleFilled(c, r, ImGui::GetColorU32(color));
+    } else {
+        dl->AddCircle(c, r - 0.75f, ImGui::GetColorU32(color), 0, 1.75f);
+    }
+    ImGui::Dummy(ImVec2(r * 2.0f + 2.0f, ImGui::GetFrameHeight()));
+    ImGui::SameLine(0, 6.0f);
+    ImGui::AlignTextToFramePadding();
     if (state->isRunning) {
         const HostStats& stats = state->controller.GetStats();
-        ImGui::TextColored(kStatusStreaming, "\xe2\x97\x8f Streaming \xc2\xb7 %u fps", stats.fps.load());
+        ImGui::TextColored(color, "Streaming \xc2\xb7 %u fps", stats.fps.load());
     } else {
-        ImGui::TextColored(kStatusWaiting, "\xe2\x97\x8b Waiting");
+        ImGui::TextColored(color, "Waiting for the tablet");
     }
 }
 
@@ -557,6 +616,7 @@ void DrawTitle(AppState* state) {
 // positions are taken relative to where the rows start.
 void DrawConnectionRows(AppState* state, bool separators) {
     const Theme& t = state->theme;
+    ImGui::BeginDisabled(state->isRunning);
     ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0, 0, 0, 0));
@@ -568,20 +628,44 @@ void DrawConnectionRows(AppState* state, bool separators) {
     // trailing inset that rows ending in an input field get for free.
     const float trailingTextInset = ImGui::GetStyle().FramePadding.x;
 
-    // Row: Android IP. InputText has no right-text-alignment, so the field is
-    // sized to its own text and placed against the right edge.
+    // Row: Android IP.
     ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(t.textMuted, "Android IP");
+    ImGui::TextColored(t.textMuted, "Tablet address");
     ImGui::SameLine();
-    {
-        const float w = DynFieldWidth(state, state->androidIp, 90.0f);
+    if (state->autoAndroidIp) {
+        const std::string connectedIp = state->controller.GetConnectedIp();
+        std::string label;
+        if (!connectedIp.empty()) {
+            label = "Auto (" + ShownIp(state, connectedIp) + ")";
+        } else if (state->androidIp[0] != '\0') {
+            label = "Auto (" + ShownIp(state, state->androidIp) + ")";
+        } else {
+            label = "Auto (Waiting for connect)";
+        }
+        const float w = DynTextWidth(state, label.c_str()) + ImGui::GetStyle().FramePadding.x * 2.0f + 16.0f;
         ImGui::SetCursorPosX(rowRight - w);
+        if (AccentButton(state, label.c_str(), ImVec2(w, 0))) {
+            state->autoAndroidIp = false;
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Auto mode: automatically sets destination IP when tablet connects.\nClick to switch to manual IP entry.");
+        }
+    } else {
+        const float autoBtnW = DynTextWidth(state, "Auto") + ImGui::GetStyle().FramePadding.x * 2.0f + 12.0f;
+        const float w = DynFieldWidth(state, state->androidIp, 90.0f);
+        ImGui::SetCursorPosX(rowRight - (w + 4.0f + autoBtnW));
         ImGui::PushFont(state->monoFont, kValueFontSize);
         ImGui::SetNextItemWidth(w);
-        // Password mode masks the address but keeps the field editable.
         ImGui::InputText("##ip", state->androidIp, sizeof(state->androidIp),
                          state->showIps ? 0 : ImGuiInputTextFlags_Password);
         ImGui::PopFont();
+        ImGui::SameLine(0, 4.0f);
+        if (ImGui::Button("Auto", ImVec2(autoBtnW, 0))) {
+            state->autoAndroidIp = true;
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Switch back to Auto detection");
+        }
     }
     if (separators) ImGui::Separator();
 
@@ -612,7 +696,7 @@ void DrawConnectionRows(AppState* state, bool separators) {
 
     // Row: Target (fps + bitrate). Ends in plain text, hence the inset.
     ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(t.textMuted, "Target");
+    ImGui::TextColored(t.textMuted, "Quality");
     ImGui::SameLine();
     {
         char fbuf[16], bbuf[16];
@@ -638,7 +722,9 @@ void DrawConnectionRows(AppState* state, bool separators) {
         ImGui::PopFont();
     }
 
+    ClampSettings(state);
     ImGui::PopStyleColor(3);
+    ImGui::EndDisabled();
 }
 
 // Black-on-white QR (always light, whatever the theme - scanners need the
@@ -649,8 +735,15 @@ void DrawQr(const std::string& ip, const char* mode, float size) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(p, ImVec2(p.x + size, p.y + size), IM_COL32(255, 255, 255, 255));
     if (!ip.empty()) {
-        const auto qr = qrcodegen::QrCode::encodeText(
-            ("dtwin://" + ip + "?mode=" + mode).c_str(), qrcodegen::QrCode::Ecc::MEDIUM);
+        static std::string cachedUri;
+        static std::unique_ptr<qrcodegen::QrCode> cachedQr;
+        const std::string uri = "dtwin://" + ip + "?mode=" + mode;
+        if (!cachedQr || uri != cachedUri) {
+            cachedUri = uri;
+            cachedQr.reset(new qrcodegen::QrCode(
+                qrcodegen::QrCode::encodeText(uri.c_str(), qrcodegen::QrCode::Ecc::MEDIUM)));
+        }
+        const qrcodegen::QrCode& qr = *cachedQr;
         const float cell = size / (qr.getSize() + 8);
         for (int y = 0; y < qr.getSize(); ++y) {
             for (int x = 0; x < qr.getSize(); ++x) {
@@ -668,83 +761,258 @@ void DrawQr(const std::string& ip, const char* mode, float size) {
 void DrawQrModal(AppState* state) {
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     if (!ImGui::BeginPopupModal("Connect by QR", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
-    const float size = 220.0f;
-    struct Col { const char* title; const std::string* ip; const char* mode; };
-    const Col cols[] = {
-        {"USB tethering", &state->qrUsbIp, "usb"},
-        {"Wi-Fi", &state->qrWifiIp, "wifi"},
-    };
-    for (int i = 0; i < 2; ++i) {
-        if (i) ImGui::SameLine(0, 16.0f);
-        ImGui::BeginGroup();
-        ImGui::TextUnformatted(cols[i].title);
-        // A QR is as readable as the address it encodes, so it stays blank
-        // until IPs are shown - one click on "Show QR" below.
-        DrawQr(state->showIps ? *cols[i].ip : std::string(), cols[i].mode, size);
-        ImGui::TextColored(state->theme.textMuted, "%s",
-            cols[i].ip->empty() ? "not connected" : ShownIp(state, *cols[i].ip).c_str());
-        ImGui::EndGroup();
+    const float size = 240.0f;
+
+    // Toggle button bar: show only ONE QR code at a time to prevent accidental mis-scans
+    const float tabW = (size - ImGui::GetStyle().ItemSpacing.x) / 2.0f;
+    const bool usbActive = (state->qrActiveTab == 0);
+    const bool wifiActive = (state->qrActiveTab == 1);
+
+    if (usbActive) {
+        AccentButton(state, "USB tethering", ImVec2(tabW, 0));
+    } else {
+        if (ImGui::Button("USB tethering", ImVec2(tabW, 0))) state->qrActiveTab = 0;
     }
-    if (!state->showIps && AccentButton(state, "Show QR", ImVec2(-1, 0))) state->showIps = true;
-    ImGui::TextColored(state->theme.textMuted, "Scan from the tablet app: Change IP > Scan QR");
-    if (ImGui::Button("Close", ImVec2(-1, 0))) ImGui::CloseCurrentPopup();
+    ImGui::SameLine();
+    if (wifiActive) {
+        AccentButton(state, "Wi-Fi", ImVec2(tabW, 0));
+    } else {
+        if (ImGui::Button("Wi-Fi", ImVec2(tabW, 0))) state->qrActiveTab = 1;
+    }
+
+    const char* activeMode = (state->qrActiveTab == 0) ? "usb" : "wifi";
+    const std::string& activeIp = (state->qrActiveTab == 0) ? state->qrUsbIp : state->qrWifiIp;
+
+    ImGui::Spacing();
+    DrawQr(activeIp, activeMode, size);
+    ImGui::Spacing();
+
+    ImGui::TextColored(state->theme.textMuted, "Address: %s",
+        activeIp.empty() ? "not connected" : ShownIp(state, activeIp).c_str());
+
+    ImGui::TextColored(state->theme.textMuted, "Scan from the tablet app: Scan QR");
+    if (ImGui::Button("Close", ImVec2(size, 0))) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
 
 void DrawNetworkButtons(AppState* state, bool stacked) {
     const float avail = ImGui::GetContentRegionAvail().x;
     const float w = stacked ? avail : (avail - ImGui::GetStyle().ItemSpacing.x) / 2.0f;
-    if (AccentButton(state, "Detect tethering", ImVec2(w, 0))) DetectNetwork(state, true);
+    if (ThemedOutlineButton(state, "Detect tethering", ImVec2(w, 0))) DetectNetwork(state, true);
     if (!stacked) ImGui::SameLine();
     ImGui::BeginDisabled(!state->tetherHasAdapter);
-    if (AccentButton(state, state->tetherAutoMetric ? "Fix network priority" : "Restore auto priority", ImVec2(w, 0))) {
+    if (ThemedOutlineButton(state, state->tetherAutoMetric ? "Fix network priority" : "Restore auto priority", ImVec2(w, 0))) {
         FixNetworkPriority(state);
     }
     ImGui::EndDisabled();
-    if (AccentButton(state, "Connect by QR", ImVec2(avail, 0))) {
-        state->qrUsbIp.clear();
-        state->qrWifiIp.clear();
-        for (const AdapterInfo& a : EnumerateIPv4Adapters()) {
-            std::string& slot = a.likelyTethering ? state->qrUsbIp : state->qrWifiIp;
-            if (slot.empty()) slot = a.ipv4;
-        }
-        ImGui::OpenPopup("Connect by QR");
-    }
-    DrawQrModal(state);
 }
 
-// The one value the user has to type by hand. withCaption=false is for the
-// step layout, where the step title already says what the address is for.
-void DrawBanner(AppState* state, bool withCaption) {
-    const Theme& t = state->theme;
-    if (state->bannerLabel.empty()) {
-        // No address yet: the detection result is a sentence, not a value.
-        if (state->bannerValue.empty()) return;
-        ImGui::PushFont(state->sansFont, kCaptionFontSize);
-        ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextColored(t.textMuted, "%s", ShownIp(state, state->bannerValue).c_str());
-        ImGui::PopTextWrapPos();
-        ImGui::PopFont();
-        return;
+// Picks the USB and Wi-Fi addresses for the two QR tabs and opens the modal.
+void OpenQrModal(AppState* state) {
+    state->qrUsbIp.clear();
+    state->qrWifiIp.clear();
+    const std::vector<AdapterInfo> adapters = EnumerateIPv4Adapters();
+    auto isPrivate = [](const std::string& ip) {
+        if (ip.rfind("192.168.", 0) == 0) return true;
+        if (ip.rfind("10.", 0) == 0) return true;
+        if (ip.rfind("172.", 0) == 0) {
+            int octet2 = 0;
+            if (std::sscanf(ip.c_str(), "172.%d.", &octet2) == 1 && octet2 >= 16 && octet2 <= 31) return true;
+        }
+        return false;
+    };
+
+    // 1. USB tethering adapter
+    for (const AdapterInfo& a : adapters) {
+        if (a.likelyTethering && a.ipv4.rfind("169.254.", 0) != 0) {
+            state->qrUsbIp = a.ipv4;
+            break;
+        }
     }
+
+    // 2. Wi-Fi adapter (prefer explicit isWifi with private IP)
+    for (const AdapterInfo& a : adapters) {
+        if (a.isWifi && isPrivate(a.ipv4)) {
+            state->qrWifiIp = a.ipv4;
+            break;
+        }
+    }
+    if (state->qrWifiIp.empty()) {
+        for (const AdapterInfo& a : adapters) {
+            if (a.isWifi && a.ipv4.rfind("169.254.", 0) != 0) {
+                state->qrWifiIp = a.ipv4;
+                break;
+            }
+        }
+    }
+    if (state->qrWifiIp.empty()) {
+        for (const AdapterInfo& a : adapters) {
+            if (!a.likelyTethering && isPrivate(a.ipv4)) {
+                state->qrWifiIp = a.ipv4;
+                break;
+            }
+        }
+    }
+    if (state->qrWifiIp.empty()) {
+        for (const AdapterInfo& a : adapters) {
+            if (!a.likelyTethering && a.ipv4.rfind("169.254.", 0) != 0) {
+                state->qrWifiIp = a.ipv4;
+                break;
+            }
+        }
+    }
+
+    // Default tab: choose Wi-Fi if Wi-Fi has IP and USB does not
+    if (state->qrUsbIp.empty() && !state->qrWifiIp.empty()) {
+        state->qrActiveTab = 1;
+    } else if (!state->qrUsbIp.empty()) {
+        state->qrActiveTab = 0;
+    }
+
+    ImGui::OpenPopup("Connect by QR");
+}
+
+// The address plate: the one value the user has to type on the tablet,
+// big, on the one solid #0D47A1 block in the window. Without an address it
+// still shows - with the detection sentence instead - because Show QR is
+// also how Wi-Fi users connect. Masked like every other IP unless Show IP.
+void DrawBanner(AppState* state) {
+    const Theme& t = state->theme;
+    const bool hasIp = !state->bannerLabel.empty();
+    const ImVec4 chipBorder = Rgb(61, 121, 208);
+    const ImVec4 chipHover = Rgb(26, 86, 176);
 
     ImGui::PushStyleColor(ImGuiCol_ChildBg, t.bannerBg);
     ImGui::PushStyleColor(ImGuiCol_Border, t.bannerBorder);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18, 12));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 10.0f);
     ImGui::BeginChild("##banner", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    const ImVec2 normalSpacing = ImGui::GetStyle().ItemSpacing;
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(normalSpacing.x, normalSpacing.y * 0.5f));
-    if (withCaption) {
+    const float avail = ImGui::GetContentRegionAvail().x;
+
+    ImGui::PushFont(state->sansFont, kCaptionFontSize);
+    ImGui::TextColored(t.bannerLabel, "%s", hasIp ? state->bannerLabel.c_str() : "Connect a tablet");
+    ImGui::PopFont();
+
+    if (hasIp) {
+        // As big as the plate allows, up to kBannerValueFontSize.
+        const std::string shown = ShownIp(state, state->bannerValue);
+        const float unitW = state->monoBoldFont->CalcTextSizeA(1.0f, FLT_MAX, 0.0f, shown.c_str()).x;
+        float size = kBannerValueFontSize;
+        if (unitW > 0.0f && unitW * size > avail) size = avail / unitW;
+        ImGui::PushFont(state->monoBoldFont, size);
+        ImGui::TextColored(t.bannerValue, "%s", shown.c_str());
+        ImGui::PopFont();
+    } else {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextColored(t.bannerValue, "%s", state->bannerValue.empty()
+            ? "Press Detect tethering, or Show QR for Wi-Fi."
+            : ShownIp(state, state->bannerValue).c_str());
+        ImGui::PopTextWrapPos();
+    }
+
+    // Footer: where the address came from, and the two ways to hand it over.
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const bool copied = ImGui::GetTime() - state->copiedAt < 1.5;
+    const char* copyLabel = copied ? "Copied" : "Copy";
+    const float qrW = ImGui::CalcTextSize("Show QR").x + style.FramePadding.x * 2.0f;
+    const float copyW = ImGui::CalcTextSize("Copied").x + style.FramePadding.x * 2.0f;
+    const float buttonsW = qrW + (hasIp ? copyW + style.ItemSpacing.x : 0.0f);
+    const float rowX = ImGui::GetCursorPosX();
+    ImGui::AlignTextToFramePadding();
+    if (hasIp && !state->tetherAdapterName.empty()) {
         ImGui::PushFont(state->sansFont, kCaptionFontSize);
-        ImGui::TextColored(t.bannerLabel, "%s", state->bannerLabel.c_str());
+        ImGui::TextColored(t.bannerLabel, "USB tethering on %s", state->tetherAdapterName.c_str());
+        ImGui::PopFont();
+        ImGui::SameLine();
+    }
+    ImGui::SetCursorPosX(rowX + avail - buttonsW);
+    if (hasIp) {
+        if (OutlineButton(copyLabel, ImVec2(copyW, 0), chipBorder, t.bannerValue, chipHover)) {
+            ImGui::SetClipboardText(state->bannerValue.c_str());
+            state->copiedAt = ImGui::GetTime();
+        }
+        ImGui::SameLine();
+    }
+    if (OutlineButton("Show QR", ImVec2(qrW, 0), chipBorder, t.bannerValue, chipHover)) OpenQrModal(state);
+    DrawQrModal(state);
+
+    ImGui::EndChild();
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(2);
+}
+
+// PC -> network -> tablet as three nodes on a line, in place of numbered
+// steps. A node is filled once it is proven; the segment into it turns
+// solid at the same time. Evidence: a tethering adapter (or a live session,
+// which proves the path whichever way it runs - Wi-Fi users never see an
+// adapter) for the network, the tablet's HELLO for the tablet.
+void DrawSignalPath(AppState* state) {
+    const Theme& t = state->theme;
+    const HostStats& stats = state->controller.GetStats();
+    const bool session = state->isRunning && stats.sessionActive.load();
+    const bool linkFound = state->tetherHasAdapter || session;
+
+    struct Node { const char* name; const char* note; bool done; };
+    const Node nodes[3] = {
+        {"This PC", state->isRunning ? "Streaming" : "Ready", true},
+        {state->tetherHasAdapter ? "USB tethering" : "Network",
+         state->tetherHasAdapter ? "Found" : (session ? "Connected" : "Not found"), linkFound},
+        {"Tablet", session ? "Connected" : (state->isRunning ? "Waiting for it" : "Not seen yet"), session},
+    };
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const float w = ImGui::GetContentRegionAvail().x;
+    const float r = 7.5f;
+    const float cy = p.y + r + 3.0f;
+    const ImU32 accent = ImGui::GetColorU32(t.accent);
+    const ImU32 wait = ImGui::GetColorU32(kStatusWaiting);
+    const ImU32 rule = ImGui::GetColorU32(t.cardBorder);
+    const ImU32 page = ImGui::GetColorU32(t.pageBg);
+    float x[3];
+    for (int i = 0; i < 3; ++i) x[i] = p.x + w * (i * 2 + 1) / 6.0f;
+
+    for (int i = 0; i < 2; ++i) {
+        const float a = x[i] + r + 2.0f, b = x[i + 1] - r - 2.0f;
+        if (nodes[i + 1].done) {
+            dl->AddLine(ImVec2(a, cy), ImVec2(b, cy), accent, 3.0f);
+        } else {
+            for (float s = a; s < b; s += 12.0f) {
+                dl->AddLine(ImVec2(s, cy), ImVec2(s + 7.0f < b ? s + 7.0f : b, cy), rule, 3.0f);
+            }
+        }
+    }
+
+    const float lineH = ImGui::GetTextLineHeight();
+    for (int i = 0; i < 3; ++i) {
+        const ImVec2 c(x[i], cy);
+        if (nodes[i].done) {
+            dl->AddCircleFilled(c, r + 2.0f, accent);
+            dl->AddCircle(c, r - 1.0f, page, 0, 2.5f);
+        } else {
+            dl->AddCircleFilled(c, r + 2.0f, page);
+            dl->AddCircle(c, r + 1.0f, wait, 0, 2.0f);
+        }
+        const float ty = cy + r + 8.0f;
+        const ImVec2 nameSize = ImGui::CalcTextSize(nodes[i].name);
+        dl->AddText(ImVec2(c.x - nameSize.x * 0.5f, ty), ImGui::GetColorU32(t.text), nodes[i].name);
+        ImGui::PushFont(state->sansFont, kCaptionFontSize);
+        const ImVec2 noteSize = ImGui::CalcTextSize(nodes[i].note);
+        dl->AddText(ImGui::GetFont(), kCaptionFontSize, ImVec2(c.x - noteSize.x * 0.5f, ty + lineH + 2.0f),
+                    ImGui::GetColorU32(nodes[i].done ? t.textMuted : kStatusWaiting), nodes[i].note);
         ImGui::PopFont();
     }
-    ImGui::PushFont(state->monoBoldFont, kBannerValueFontSize);
-    ImGui::TextColored(t.bannerValue, "%s", ShownIp(state, state->bannerValue).c_str());
-    ImGui::PopFont();
-    ImGui::PopStyleVar();
-    ImGui::EndChild();
-    ImGui::PopStyleColor(2);
+    ImGui::Dummy(ImVec2(w, (cy - p.y) + r + 8.0f + lineH + 2.0f + kCaptionFontSize * 1.3f + 4.0f));
+}
+
+// One button that is Start or Stop, rather than a pair where one half is
+// always disabled.
+void DrawStartStop(AppState* state) {
+    if (AccentButton(state, state->isRunning ? "Stop streaming" : "Start streaming",
+                     ImVec2(ImGui::GetContentRegionAvail().x, kStartButtonHeight))) {
+        if (state->isRunning) StopHost(state); else StartHost(state);
+    }
 }
 
 struct Metric {
@@ -838,73 +1106,135 @@ void DrawDiagnostics(AppState* state, const char* id, bool defaultOpen, bool sta
 }
 
 // Log: takes whatever height is left, never less than 5 lines.
+// Multi-select storage for interactive log copying
+static ImGuiSelectionBasicStorage s_logSelection;
+
 void DrawLog(AppState* state) {
+    // Configure stable-ID selection adapter and prune trimmed entries before displaying.
+    {
+        std::lock_guard<std::mutex> lock(state->logMutex);
+        s_logSelection.UserData = &state->logLines;
+        s_logSelection.AdapterIndexToStorageId = [](ImGuiSelectionBasicStorage* self, int idx) -> ImGuiID {
+            const auto* entries = static_cast<const std::vector<AppState::LogEntry>*>(self->UserData);
+            return (*entries)[idx].id;
+        };
+        if (s_logSelection.Size > 0 && !state->logLines.empty()) {
+            const ImGuiID minId = state->logLines.front().id;
+            std::vector<ImGuiID> stale;
+            void* it = nullptr;
+            ImGuiID id = 0;
+            while (s_logSelection.GetNextSelectedItem(&it, &id)) {
+                if (id < minId) stale.push_back(id);
+            }
+            for (ImGuiID sid : stale) s_logSelection.SetItemSelected(sid, false);
+        }
+    }
+
+    // Header row above log: clear label and quick Copy button
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(state->theme.textMuted, "Log");
+    ImGui::SameLine();
+    const int selCount = s_logSelection.Size;
+    char copyLabel[48];
+    if (selCount > 0) {
+        std::snprintf(copyLabel, sizeof(copyLabel), "Copy selected (%d)", selCount);
+    } else {
+        std::snprintf(copyLabel, sizeof(copyLabel), "Copy all");
+    }
+    const float copyW = ImGui::CalcTextSize(copyLabel).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - copyW);
+    if (ImGui::Button(copyLabel)) {
+        std::string clipboardText;
+        std::lock_guard<std::mutex> lock(state->logMutex);
+        if (selCount > 0) {
+            for (const auto& entry : state->logLines) {
+                if (s_logSelection.Contains(entry.id)) {
+                    if (!clipboardText.empty()) clipboardText += "\r\n";
+                    clipboardText += ShownIp(state, entry.text);
+                }
+            }
+        } else {
+            for (const auto& entry : state->logLines) {
+                if (!clipboardText.empty()) clipboardText += "\r\n";
+                clipboardText += ShownIp(state, entry.text);
+            }
+        }
+        if (!clipboardText.empty()) {
+            ImGui::SetClipboardText(clipboardText.c_str());
+        }
+    }
+
     ImGui::PushFont(state->monoFont, kLogFontSize);
     const float lineH = ImGui::GetTextLineHeightWithSpacing();
     ImGui::PopFont();
     const float minH = lineH * 5.0f + ImGui::GetStyle().WindowPadding.y * 2.0f;
     const float logH = ImGui::GetContentRegionAvail().y > minH ? ImGui::GetContentRegionAvail().y : minH;
     ImGui::BeginChild("##log", ImVec2(0, logH), ImGuiChildFlags_Borders, ImGuiWindowFlags_AlwaysVerticalScrollbar);
+
+    bool copyRequested = false;
+    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) &&
+        ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_C)) {
+        copyRequested = true;
+    }
+
     {
         std::lock_guard<std::mutex> lock(state->logMutex);
+        const int totalItems = static_cast<int>(state->logLines.size());
+
+        ImGuiMultiSelectIO* ms_io = ImGui::BeginMultiSelect(ImGuiMultiSelectFlags_None, s_logSelection.Size, totalItems);
+        s_logSelection.ApplyRequests(ms_io);
+
         ImGuiListClipper clipper;
-        clipper.Begin(static_cast<int>(state->logLines.size()));
+        clipper.Begin(totalItems);
         while (clipper.Step()) {
             for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
-                ImGui::PushStyleColor(ImGuiCol_Text, LogLineColor(state, state->logLines[i]));
+                const AppState::LogEntry& entry = state->logLines[i];
+                ImGui::SetNextItemSelectionUserData(static_cast<ImGuiSelectionUserData>(i));
+                const bool itemSelected = s_logSelection.Contains(entry.id);
+
+                ImGui::PushID(static_cast<int>(entry.id));
+                ImGui::PushStyleColor(ImGuiCol_Text, LogLineColor(state, entry.text));
                 ImGui::PushFont(state->monoFont, kLogFontSize);
-                ImGui::TextUnformatted(ShownIp(state, state->logLines[i]).c_str());
+
+                ImGui::Selectable(ShownIp(state, entry.text).c_str(), itemSelected, ImGuiSelectableFlags_SpanAllColumns);
+
                 ImGui::PopFont();
                 ImGui::PopStyleColor();
+                ImGui::PopID();
+            }
+        }
+
+        ms_io = ImGui::EndMultiSelect();
+        s_logSelection.ApplyRequests(ms_io);
+
+        if (copyRequested) {
+            std::string clipboardText;
+            if (s_logSelection.Size > 0) {
+                for (const auto& entry : state->logLines) {
+                    if (s_logSelection.Contains(entry.id)) {
+                        if (!clipboardText.empty()) clipboardText += "\r\n";
+                        clipboardText += ShownIp(state, entry.text);
+                    }
+                }
+            } else {
+                for (const auto& entry : state->logLines) {
+                    if (!clipboardText.empty()) clipboardText += "\r\n";
+                    clipboardText += ShownIp(state, entry.text);
+                }
+            }
+            if (!clipboardText.empty()) {
+                ImGui::SetClipboardText(clipboardText.c_str());
             }
         }
     }
+
     if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 1.0f) {
         ImGui::SetScrollHereY(1.0f);
     }
     ImGui::EndChild();
 }
 
-// ---- Narrow layout: numbered setup steps ----
-
-enum class StepState { Pending, Current, Done };
-
-// Draws the step's number badge at the start of the current line and leaves
-// the cursor just right of it. rowH is the height of the first line of the
-// step's content, so the badge centres on it (a title line, or the tall
-// Start/Stop button on the last step).
-void StepBadge(AppState* state, int number, StepState s, float rowH) {
-    const Theme& t = state->theme;
-    const float d = kBadgeDiameter;
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 p = ImGui::GetCursorScreenPos();
-    const ImVec2 c(p.x + d * 0.5f, p.y + rowH * 0.5f);
-    if (s == StepState::Done) {
-        dl->AddCircleFilled(c, d * 0.5f, ImGui::GetColorU32(kStatusStreaming));
-        const ImVec2 tick[3] = { ImVec2(c.x - 4.5f, c.y + 0.5f), ImVec2(c.x - 1.5f, c.y + 3.5f),
-                                 ImVec2(c.x + 4.5f, c.y - 3.5f) };
-        dl->AddPolyline(tick, 3, IM_COL32_WHITE, ImDrawFlags_None, 2.0f);
-    } else {
-        if (s == StepState::Current) {
-            dl->AddCircleFilled(c, d * 0.5f, ImGui::GetColorU32(t.accent));
-        } else {
-            dl->AddCircle(c, d * 0.5f - 0.75f, ImGui::GetColorU32(t.cardBorder), 0, 1.5f);
-        }
-        char num[4];
-        std::snprintf(num, sizeof(num), "%d", number);
-        const float fontSize = kBadgeFontSize;
-        const ImVec2 size = state->monoBoldFont->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, num);
-        dl->AddText(state->monoBoldFont, fontSize, ImVec2(c.x - size.x * 0.5f, c.y - size.y * 0.5f),
-                    ImGui::GetColorU32(s == StepState::Current ? t.accentText : t.textMuted), num);
-    }
-    ImGui::Dummy(ImVec2(d, rowH));
-    ImGui::SameLine(0, 10);
-}
-
-void StepTitle(AppState* state, StepState s, const char* title) {
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(s == StepState::Done ? state->theme.textMuted : state->theme.text, "%s", title);
-}
+// ---- Narrow layout: one column, address first ----
 
 void RenderNarrow(AppState* state, HWND hwnd) {
     const float rowStartX = ImGui::GetCursorPosX();
@@ -914,54 +1244,15 @@ void RenderNarrow(AppState* state, HWND hwnd) {
     DrawStatus(state);
     ThemeToggleAtRight(state, hwnd, rowStartX, rowWidth);
 
-    // What can actually be verified, and nothing more: a tethering adapter
-    // (or a live session, which proves the network path whichever way it
-    // runs - Wi-Fi users never see an adapter) completes step 1; only the
-    // tablet's HELLO proves step 2, which is why it can stay current while
-    // streaming. Step 3 is a review, done once its settings were used.
-    const HostStats& stats = state->controller.GetStats();
-    const bool session = state->isRunning && stats.sessionActive.load();
-    const bool linkFound = state->tetherHasAdapter || session;
-    const StepState s1 = linkFound ? StepState::Done : StepState::Current;
-    const StepState s2 = session ? StepState::Done : (linkFound ? StepState::Current : StepState::Pending);
-    const StepState s3 = state->isRunning ? StepState::Done : StepState::Pending;
-    const StepState s4 = state->isRunning ? StepState::Done : StepState::Pending;
-    const float frameH = ImGui::GetFrameHeight();
-    const float stepGap = 6.0f;
-
-    ImGui::BeginChild("##steps", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY,
-                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-
-    StepBadge(state, 1, s1, frameH);
-    ImGui::BeginGroup();
-    StepTitle(state, s1, "Connect the tablet (USB tethering or Wi-Fi)");
+    DrawBanner(state);
+    ImGui::Dummy(ImVec2(0, 4));
+    DrawSignalPath(state);
     DrawNetworkButtons(state, false);
-    ImGui::EndGroup();
-    ImGui::Dummy(ImVec2(0, stepGap));
-
-    StepBadge(state, 2, s2, frameH);
-    ImGui::BeginGroup();
-    StepTitle(state, s2, "On the tablet, set PC IP to");
-    DrawBanner(state, false);
-    ImGui::EndGroup();
-    ImGui::Dummy(ImVec2(0, stepGap));
-
-    StepBadge(state, 3, s3, frameH);
-    ImGui::BeginGroup();
-    StepTitle(state, s3, "Check the connection");
-    DrawConnectionRows(state, false);
-    ImGui::EndGroup();
-    ImGui::Dummy(ImVec2(0, stepGap));
-
-    // One button that is Start or Stop, rather than a pair where one half is
-    // always disabled.
-    const float startH = kStartButtonHeight;
-    StepBadge(state, 4, s4, startH);
-    if (AccentButton(state, state->isRunning ? "Stop" : "Start", ImVec2(ImGui::GetContentRegionAvail().x, startH))) {
-        if (state->isRunning) StopHost(state); else StartHost(state);
-    }
-
-    ImGui::EndChild();
+    ImGui::Dummy(ImVec2(0, 2));
+    ImGui::Separator();
+    DrawConnectionRows(state, true);
+    ImGui::Dummy(ImVec2(0, 2));
+    DrawStartStop(state);
 
     DrawDiagnostics(state, "diag_narrow", false, true);
     DrawLog(state);
@@ -987,28 +1278,20 @@ void RenderWide(AppState* state, HWND hwnd) {
         ThemeToggleAtRight(state, hwnd, rowStartX, rowWidth);
         DrawStatus(state);
 
-        ImGui::BeginChild("##connection", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY,
-                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-        DrawConnectionRows(state, true);
-        ImGui::EndChild();
+        DrawBanner(state);
+        ImGui::Dummy(ImVec2(0, 4));
+        DrawSignalPath(state);
 
         // Stacked: side by side, "Fix network priority" doesn't fit a half
         // of this column.
         DrawNetworkButtons(state, true);
-        DrawBanner(state, true);
+        ImGui::Separator();
+        DrawConnectionRows(state, true);
 
         // Start/Stop pinned to the bottom of the column.
-        const float startH = kStartButtonHeight;
-        const float spare = ImGui::GetContentRegionAvail().y - startH - ImGui::GetStyle().ItemSpacing.y;
+        const float spare = ImGui::GetContentRegionAvail().y - kStartButtonHeight - ImGui::GetStyle().ItemSpacing.y;
         if (spare > 0.0f) ImGui::Dummy(ImVec2(0, spare));
-        const float half = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) / 2.0f;
-        ImGui::BeginDisabled(state->isRunning);
-        if (AccentButton(state, "Start", ImVec2(half, startH))) StartHost(state);
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        ImGui::BeginDisabled(!state->isRunning);
-        if (AccentButton(state, "Stop", ImVec2(half, startH))) StopHost(state);
-        ImGui::EndDisabled();
+        DrawStartStop(state);
     }
     ImGui::EndChild();
 
@@ -1058,7 +1341,45 @@ void RenderUI(AppState* state, HWND hwnd) {
 
 }  // namespace
 
+DWORD RunHiddenNetsh(const std::wstring& args) {
+    wchar_t sysDir[MAX_PATH] = {};
+    GetSystemDirectoryW(sysDir, MAX_PATH);
+    std::wstring cmdLine = std::wstring(sysDir) + L"\\netsh.exe " + args;
+    std::vector<wchar_t> buf(cmdLine.begin(), cmdLine.end());
+    buf.push_back(L'\0');
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, buf.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        return 1;
+    }
+    WaitForSingleObject(pi.hProcess, 5000);
+    DWORD exitCode = 1;
+    GetExitCodeProcess(pi.hProcess, &exitCode);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return exitCode;
+}
+
+void EnsureFirewallRules() {
+    wchar_t exePath[MAX_PATH];
+    if (GetModuleFileNameW(nullptr, exePath, MAX_PATH)) {
+        if (RunHiddenNetsh(L"advfirewall firewall show rule name=\"DisplayTwin Host\"") != 0) {
+            RunHiddenNetsh(L"advfirewall firewall add rule name=\"DisplayTwin Host\" dir=in action=allow program=\"" +
+                           std::wstring(exePath) + L"\" enable=yes profile=any");
+        }
+        if (RunHiddenNetsh(L"advfirewall firewall show rule name=\"DisplayTwin Ports UDP\"") != 0) {
+            RunHiddenNetsh(L"advfirewall firewall add rule name=\"DisplayTwin Ports UDP\" dir=in action=allow protocol=UDP localport=5000,5001,5002,9999 enable=yes profile=any");
+        }
+    }
+}
+
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
+    EnsureFirewallRules();
+
     // Must run before any GetSystemMetrics()/window call. Without this, an
     // unaware process gets a DPI-virtualized (scaled-down) screen size from
     // GetSystemMetrics(SM_CXSCREEN/SM_CYSCREEN), while DXGI Desktop
@@ -1086,7 +1407,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
     RegisterClassExW(&wc);
 
     HWND hwnd = CreateWindowExW(0, className, L"Display Twin PC Host",
-        WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 540, 720,
+        WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 580, 760,
         nullptr, nullptr, instance, nullptr);
     if (!hwnd) {
         MessageBoxW(nullptr, L"Failed to create window", L"Error", MB_OK | MB_ICONERROR);
@@ -1122,29 +1443,48 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
     // These come out of the exe's own resources, so the host stays a single
     // portable file; the system-font paths below are only a safety net.
     ImGuiIO& io = ImGui::GetIO();
+    ImFontConfig mergeCfg;
+    mergeCfg.MergeMode = true;
+    mergeCfg.PixelSnapH = true;
+    const bool hasMalgun = GetFileAttributesW(L"C:\\Windows\\Fonts\\malgun.ttf") != INVALID_FILE_ATTRIBUTES;
+
     state.sansFont = AddEmbeddedFont(io, IDR_FONT_SANS, kBodyFontSize);
-    state.monoFont = AddEmbeddedFont(io, IDR_FONT_MONO, kBodyFontSize);
-    state.monoBoldFont = AddEmbeddedFont(io, IDR_FONT_MONO_BOLD, kBodyFontSize);
     if (!state.sansFont) {
-        state.sansFont = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", kBodyFontSize);
+        if (hasMalgun) {
+            state.sansFont = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\malgun.ttf", kBodyFontSize, nullptr, io.Fonts->GetGlyphRangesKorean());
+        }
+        if (!state.sansFont) {
+            state.sansFont = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", kBodyFontSize);
+        }
+        if (!state.sansFont) {
+            state.sansFont = io.Fonts->AddFontDefault();  // Guaranteed fallback if nothing above is found.
+        }
+    } else if (hasMalgun) {
+        io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\malgun.ttf", kBodyFontSize, &mergeCfg, io.Fonts->GetGlyphRangesKorean());
     }
+
+    state.monoFont = AddEmbeddedFont(io, IDR_FONT_MONO, kBodyFontSize);
     if (!state.monoFont) {
         state.monoFont = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\consola.ttf", kBodyFontSize);
     }
-    if (!state.monoBoldFont) {
-        state.monoBoldFont = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\consolab.ttf", kBodyFontSize);
-    }
-    if (!state.sansFont) {
-        state.sansFont = io.Fonts->AddFontDefault();  // Guaranteed fallback if nothing above is found.
+    if (state.monoFont && hasMalgun) {
+        io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\malgun.ttf", kBodyFontSize, &mergeCfg, io.Fonts->GetGlyphRangesKorean());
     }
     if (!state.monoFont) {
         state.monoFont = state.sansFont;
+    }
+
+    state.monoBoldFont = AddEmbeddedFont(io, IDR_FONT_MONO_BOLD, kBodyFontSize);
+    if (!state.monoBoldFont) {
+        state.monoBoldFont = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\consolab.ttf", kBodyFontSize);
+    }
+    if (state.monoBoldFont && hasMalgun) {
+        io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\malgun.ttf", kBodyFontSize, &mergeCfg, io.Fonts->GetGlyphRangesKorean());
     }
     if (!state.monoBoldFont) {
         state.monoBoldFont = state.monoFont;
     }
 
-    std::memcpy(state.androidIp, DISPLAY_TWIN_TABLET_IP, sizeof(DISPLAY_TWIN_TABLET_IP));
     ApplyTheme(state.theme, hwnd, state.darkMode);
 
     // Show the adapter list right away, and pre-fill the tablet address if a
@@ -1161,6 +1501,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
         }
         if (!running) break;
 
+        if (IsIconic(hwnd)) {
+            Sleep(16);
+            continue;
+        }
+
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
@@ -1168,7 +1513,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
         RenderUI(&state, hwnd);
 
         ImGui::Render();
-        const float* clear = reinterpret_cast<const float*>(&state.theme.pageBg);
+        const float* clear = &state.theme.pageBg.x;
         g_context->OMSetRenderTargets(1, &g_renderTargetView, nullptr);
         g_context->ClearRenderTargetView(g_renderTargetView, clear);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());

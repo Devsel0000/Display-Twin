@@ -15,6 +15,7 @@ struct AdapterInfo {
     std::string ipv4;         // This PC's address on the adapter
     std::string gateway;      // Gateway address (the tablet, when tethering)
     bool likelyTethering = false;
+    bool isWifi = false;
     unsigned long ifIndex = 0;       // For DeprioritizeAdapterRoute()/RestoreAdapterMetric()
     unsigned long currentMetric = 0; // Windows' current route metric for this adapter
     bool usesAutomaticMetric = true;

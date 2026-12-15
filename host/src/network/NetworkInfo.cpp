@@ -96,14 +96,26 @@ std::vector<AdapterInfo> EnumerateIPv4Adapters() {
         // Android USB tethering shows up as an RNDIS/"Internet Sharing"
         // device. Match on both the description and the friendly name since
         // OEM drivers word these differently.
+        info.isWifi = (adapter->IfType == IF_TYPE_IEEE80211) ||
+                      ContainsNoCase(info.description, "wireless") ||
+                      ContainsNoCase(info.description, "wi-fi") ||
+                      ContainsNoCase(info.description, "wifi") ||
+                      ContainsNoCase(info.description, "802.11") ||
+                      ContainsNoCase(info.name, "wi-fi") ||
+                      ContainsNoCase(info.name, "wifi") ||
+                      ContainsNoCase(info.name, "wireless") ||
+                      ContainsNoCase(info.name, "wlan");
+
         info.likelyTethering =
-            ContainsNoCase(info.description, "rndis") ||
-            ContainsNoCase(info.description, "internet sharing") ||
-            ContainsNoCase(info.description, "usb") ||
-            ContainsNoCase(info.name, "rndis") ||
-            ContainsNoCase(info.name, "usb");
+            !info.isWifi && (
+                ContainsNoCase(info.description, "rndis") ||
+                ContainsNoCase(info.description, "internet sharing") ||
+                ContainsNoCase(info.description, "usb") ||
+                ContainsNoCase(info.name, "rndis") ||
+                ContainsNoCase(info.name, "usb"));
 
         MIB_IPINTERFACE_ROW row{};
+        InitializeIpInterfaceEntry(&row);
         row.Family = AF_INET;
         row.InterfaceIndex = info.ifIndex;
         if (GetIpInterfaceEntry(&row) == NO_ERROR) {
@@ -126,6 +138,7 @@ std::vector<AdapterInfo> EnumerateIPv4Adapters() {
 
 bool DeprioritizeAdapterRoute(unsigned long ifIndex) {
     MIB_IPINTERFACE_ROW row{};
+    InitializeIpInterfaceEntry(&row);
     row.Family = AF_INET;
     row.InterfaceIndex = ifIndex;
     if (GetIpInterfaceEntry(&row) != NO_ERROR) return false;
@@ -136,6 +149,7 @@ bool DeprioritizeAdapterRoute(unsigned long ifIndex) {
 
 bool RestoreAdapterAutoMetric(unsigned long ifIndex) {
     MIB_IPINTERFACE_ROW row{};
+    InitializeIpInterfaceEntry(&row);
     row.Family = AF_INET;
     row.InterfaceIndex = ifIndex;
     if (GetIpInterfaceEntry(&row) != NO_ERROR) return false;
