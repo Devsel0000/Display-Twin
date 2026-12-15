@@ -280,6 +280,10 @@ struct AppState {
     struct LogEntry {
         ImGuiID id = 0;
         std::string text;
+        // Wrapped height cache: recomputed when the log width or Show IP changes.
+        float wrapW = -1.0f;
+        bool wrapMasked = false;
+        float wrapH = 0.0f;
     };
     std::mutex logMutex;
     std::vector<LogEntry> logLines;
@@ -662,7 +666,7 @@ void DrawConnectionRows(AppState* state, bool separators) {
                          state->showIps ? 0 : ImGuiInputTextFlags_Password);
         ImGui::PopFont();
         ImGui::SameLine(0, 4.0f);
-        if (ImGui::Button("Auto", ImVec2(autoBtnW, 0))) {
+        if (AccentButton(state, "Auto", ImVec2(autoBtnW, 0))) {
             state->autoAndroidIp = true;
         }
         if (ImGui::IsItemHovered()) {
@@ -773,13 +777,13 @@ void DrawQrModal(AppState* state) {
     if (usbActive) {
         AccentButton(state, "USB tethering", ImVec2(tabW, 0));
     } else {
-        if (ImGui::Button("USB tethering", ImVec2(tabW, 0))) state->qrActiveTab = 0;
+        if (ThemedOutlineButton(state, "USB tethering", ImVec2(tabW, 0))) state->qrActiveTab = 0;
     }
     ImGui::SameLine();
     if (wifiActive) {
         AccentButton(state, "Wi-Fi", ImVec2(tabW, 0));
     } else {
-        if (ImGui::Button("Wi-Fi", ImVec2(tabW, 0))) state->qrActiveTab = 1;
+        if (ThemedOutlineButton(state, "Wi-Fi", ImVec2(tabW, 0))) state->qrActiveTab = 1;
     }
 
     const char* activeMode = (state->qrActiveTab == 0) ? "usb" : "wifi";
@@ -793,7 +797,7 @@ void DrawQrModal(AppState* state) {
         activeIp.empty() ? "not connected" : ShownIp(state, activeIp).c_str());
 
     ImGui::TextColored(state->theme.textMuted, "Scan from the tablet app: Scan QR");
-    if (ImGui::Button("Close", ImVec2(size, 0))) ImGui::CloseCurrentPopup();
+    if (ThemedOutlineButton(state, "Close", ImVec2(size, 0))) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
 
@@ -1145,7 +1149,7 @@ void DrawLog(AppState* state) {
     }
     const float copyW = ImGui::CalcTextSize(copyLabel).x + ImGui::GetStyle().FramePadding.x * 2.0f;
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - copyW);
-    if (ImGui::Button(copyLabel)) {
+    if (AccentButton(state, copyLabel)) {
         std::string clipboardText;
         std::lock_guard<std::mutex> lock(state->logMutex);
         if (selCount > 0) {
@@ -1186,25 +1190,46 @@ void DrawLog(AppState* state) {
         ImGuiMultiSelectIO* ms_io = ImGui::BeginMultiSelect(ImGuiMultiSelectFlags_None, s_logSelection.Size, totalItems);
         s_logSelection.ApplyRequests(ms_io);
 
-        ImGuiListClipper clipper;
-        clipper.Begin(totalItems);
-        while (clipper.Step()) {
-            for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
-                const AppState::LogEntry& entry = state->logLines[i];
-                ImGui::SetNextItemSelectionUserData(static_cast<ImGuiSelectionUserData>(i));
-                const bool itemSelected = s_logSelection.Contains(entry.id);
-
-                ImGui::PushID(static_cast<int>(entry.id));
-                ImGui::PushStyleColor(ImGuiCol_Text, LogLineColor(state, entry.text));
-                ImGui::PushFont(state->monoFont, kLogFontSize);
-
-                ImGui::Selectable(ShownIp(state, entry.text).c_str(), itemSelected, ImGuiSelectableFlags_SpanAllColumns);
-
-                ImGui::PopFont();
-                ImGui::PopStyleColor();
-                ImGui::PopID();
+        // Long lines (Stats) wrap instead of running off the right edge.
+        // Heights differ per entry, so no ListClipper: every entry is
+        // submitted (1000 at most) and only visible ones draw their text.
+        const Theme& t = state->theme;
+        ImGui::PushFont(state->monoFont, kLogFontSize);
+        ImFont* font = ImGui::GetFont();
+        const float fontSize = ImGui::GetFontSize();
+        const float padX = ImGui::GetStyle().FramePadding.x;
+        const float wrapW = ImGui::GetContentRegionAvail().x - padX * 2.0f;
+        const bool masked = !state->showIps;
+        for (int i = 0; i < totalItems; ++i) {
+            AppState::LogEntry& entry = state->logLines[i];
+            const std::string shown = ShownIp(state, entry.text);
+            if (entry.wrapW != wrapW || entry.wrapMasked != masked) {
+                entry.wrapH = font->CalcTextSizeA(fontSize, FLT_MAX, wrapW, shown.c_str()).y;
+                entry.wrapW = wrapW;
+                entry.wrapMasked = masked;
             }
+            ImGui::SetNextItemSelectionUserData(static_cast<ImGuiSelectionUserData>(i));
+            const bool itemSelected = s_logSelection.Contains(entry.id);
+
+            // Selected lines look like the Start/Stop button: accent fill,
+            // on-accent text. The line's own colour on that fill was unreadable.
+            ImGui::PushID(static_cast<int>(entry.id));
+            ImGui::PushStyleColor(ImGuiCol_Header, t.accent);
+            // Unselected hover uses frameBg: on frameBgHover the light theme's
+            // amber log line fell to 4.3:1.
+            ImGui::PushStyleColor(ImGuiCol_HeaderHovered, itemSelected ? Scale(t.accent, 1.08f) : t.frameBg);
+            ImGui::PushStyleColor(ImGuiCol_HeaderActive, itemSelected ? t.accent : t.frameBg);
+            ImGui::Selectable("##line", itemSelected, ImGuiSelectableFlags_SpanAllColumns, ImVec2(0, entry.wrapH));
+            ImGui::PopStyleColor(3);
+            if (ImGui::IsItemVisible()) {
+                const ImVec2 pos = ImGui::GetItemRectMin();
+                const ImVec4 col = itemSelected ? t.accentText : LogLineColor(state, entry.text);
+                ImGui::GetWindowDrawList()->AddText(font, fontSize, ImVec2(pos.x + padX, pos.y),
+                                                    ImGui::GetColorU32(col), shown.c_str(), nullptr, wrapW);
+            }
+            ImGui::PopID();
         }
+        ImGui::PopFont();
 
         ms_io = ImGui::EndMultiSelect();
         s_logSelection.ApplyRequests(ms_io);
